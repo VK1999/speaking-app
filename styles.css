@@ -118,8 +118,14 @@ h1, h2, h3, p { margin: 0; }
 .seats { display: flex; flex-direction: column; gap: 8px; align-items: center; }
 .seats div { display: flex; gap: 8px; }
 .seats i { width: 18px; height: 18px; border-radius: 999px 999px 4px 4px; background: #3A2A4A; display: block; }
-.facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-.facts div { padding: 10px; border-radius: 12px; background: var(--deep); display: flex; flex-direction: column; gap: 2px; }
+.aud { gap: 20px; padding: 20px; }
+.facts { display: grid; grid-template-columns: minmax(0, 1fr) 1px minmax(0, 1fr) 1px minmax(0, 1fr); column-gap: 16px; }
+.facts > i { display: block; width: 1px; background: color-mix(in srgb, var(--ink) 30%, transparent); }
+.fact { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fact span { font-size: 10px; font-weight: 600; color: var(--ink); letter-spacing: .08em; text-transform: uppercase; }
+.fact b { font-size: 14px; font-weight: 600; line-height: 1.25; color: var(--text); }
+.rule { height: 1px; background: color-mix(in srgb, var(--ink) 30%, transparent); }
+.qchip { padding: 6px 10px; border-radius: 10px; background: #151518; border: 1px solid #222226; font-size: 13px; color: var(--muted); }
 .bubble { padding: 12px 14px; border-radius: 4px 16px 16px 16px; font-size: 16px; line-height: 1.45; }
 .bubble.me { border-radius: 16px 4px 16px 16px; background: var(--story-bg); border: 1px solid var(--story-line); color: #F1E4D2; }
 

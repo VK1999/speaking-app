@@ -6,16 +6,24 @@
 
 // ---------- storage ----------
 const KEY = 'speakdaily.v1';
-const DEFAULT_MODELS = ['gemini-3.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash'];
+const MODELS = { main: ['gemini-3.5-flash', 'gemini-2.5-flash'], lite: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'] };
+const DEFAULT_MODELS = MODELS.main;
+const LEVELS = {
+  1: { name: 'Everyday', read: 'B1: clear everyday English, short sentences, 170-210 words', words: 'useful everyday words and phrases a B1-B2 speaker may not use yet', keys: 5 },
+  2: { name: 'Confident', read: 'B2: natural, varied sentences, 200-240 words', words: 'B2-C1 words and phrases for conversation and discussion', keys: 5 },
+  3: { name: 'Advanced', read: 'C1: rich, natural, slightly literary English with varied sentence structure and one or two idioms, 230-280 words, an idea with some nuance', words: 'C1 vocabulary that educated speakers actually use: a mix of conversational phrases (e.g. "by and large", "come across as", "for what it\'s worth") and words for discussions (e.g. "concede", "nuance", "pragmatic", "candid"). Never basic words like articulate, important, interesting', keys: 4 },
+  4: { name: 'Expert', read: 'C1-C2: sophisticated, essay-like but still spoken-friendly English, 260-320 words, an idea with a twist or a counter-argument', words: 'C2 vocabulary and idiomatic phrases for persuasive discussion and witty conversation (e.g. "moot point", "tacit", "a double-edged sword", "begs the question"). Never basic words', keys: 3 }
+};
 const S = load();
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY)) || {};
-    return Object.assign({ apiKey: '', model: '', lang: 'en-IN', interests: [], days: {}, words: [], sessions: [], usedWords: [] }, s);
+    return Object.assign(blank(), s);
   } catch (e) {
-    return { apiKey: '', model: '', lang: 'en-IN', interests: [], days: {}, words: [], sessions: [], usedWords: [] };
+    return blank();
   }
 }
+function blank() { return { apiKey: '', model: '', lang: 'en-IN', interests: [], days: {}, words: [], sessions: [], usedWords: [], known: [], level: 3, levelCount: 0 }; }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device.'); } }
 
 // ---------- dates ----------
@@ -74,36 +82,47 @@ const I = {
 };
 
 // ---------- Gemini ----------
-async function gemini(prompt, { temperature = 0.9 } = {}) {
+const workingModel = {};
+function thinkingFor(model, level) {
+  if (/^gemini-2\.5/.test(model)) return /flash/.test(model) ? { thinkingBudget: level === 'medium' ? 1024 : 0 } : null;
+  if (/^gemini-3/.test(model)) return { thinkingLevel: level };
+  return null;
+}
+async function gemini(prompt, { temperature = 0.9, tier = 'main', thinking = 'low' } = {}) {
   if (!S.apiKey) throw new Error('Add your Gemini API key in Settings first.');
-  const models = S.model ? [S.model, ...DEFAULT_MODELS.filter((m) => m !== S.model)] : DEFAULT_MODELS;
+  const base = MODELS[tier] || MODELS.main;
+  let models = S.model && tier === 'main' ? [S.model, ...base.filter((m) => m !== S.model)] : base.slice();
+  if (workingModel[tier]) models = [workingModel[tier], ...models.filter((m) => m !== workingModel[tier])];
   let lastErr;
   for (const model of models) {
-    let res;
-    try {
-      res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.apiKey },
-        body: JSON.stringify({
-          contents: [{ role: 'user', parts: [{ text: prompt }] }],
-          generationConfig: { responseMimeType: 'application/json', temperature }
-        })
-      });
-    } catch (e) { throw new Error('No internet connection, or the request was blocked.'); }
-    if (res.status === 404 || res.status === 400) {
-      const body = await res.text();
-      if (/not found|is not supported|unknown model|invalid model/i.test(body)) { lastErr = new Error('Model ' + model + ' is not available.'); continue; }
-      if (/API key not valid|API_KEY_INVALID/i.test(body)) throw new Error('That API key was not accepted. Check it in Settings.');
-      throw new Error('The AI request failed (' + res.status + ').');
+    let tc = thinkingFor(model, thinking);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const generationConfig = { responseMimeType: 'application/json', temperature };
+      if (tc) generationConfig.thinkingConfig = tc;
+      let res;
+      try {
+        res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': S.apiKey },
+          body: JSON.stringify({ contents: [{ role: 'user', parts: [{ text: prompt }] }], generationConfig })
+        });
+      } catch (e) { throw new Error('No internet connection, or the request was blocked.'); }
+      if (res.status === 400 || res.status === 404) {
+        const body = await res.text();
+        if (/API key not valid|API_KEY_INVALID/i.test(body)) throw new Error('That API key was not accepted. Check it in Settings.');
+        if (tc && /thinking/i.test(body)) { tc = null; continue; } // model doesn't take that thinking setting: retry without it
+        if (/not found|is not supported|unknown model|invalid model/i.test(body)) { lastErr = new Error('Model ' + model + ' is not available.'); break; }
+        throw new Error('The AI request failed (' + res.status + ').');
+      }
+      if (res.status === 429) throw new Error('Free-tier limit reached for now. Try again in a minute, or tomorrow if the daily limit is used up.');
+      if (res.status === 401 || res.status === 403) throw new Error('That API key was not accepted. Check it in Settings.');
+      if (!res.ok) throw new Error('The AI request failed (' + res.status + ').');
+      const data = await res.json();
+      const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
+      const text = parts.filter((p) => !p.thought).map((p) => p.text || '').join('');
+      workingModel[tier] = model;
+      return parseJSON(text);
     }
-    if (res.status === 429) throw new Error('Free-tier limit reached for now. Try again in a minute, or tomorrow if the daily limit is used up.');
-    if (res.status === 401 || res.status === 403) throw new Error('That API key was not accepted. Check it in Settings.');
-    if (!res.ok) throw new Error('The AI request failed (' + res.status + ').');
-    const data = await res.json();
-    const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
-    const text = parts.filter((p) => !p.thought).map((p) => p.text || '').join('');
-    if (!S.model || S.model !== model) { S.model = model; save(); }
-    return parseJSON(text);
   }
   throw lastErr || new Error('No Gemini model was available for this key.');
 }
@@ -115,32 +134,61 @@ function parseJSON(t) {
 
 const FORMATS = ['listener', 'room', 'situation'];
 const AUDIENCE_SPEC = {
-  listener: '{"format":"listener","name":"a first name","relation":"e.g. Your friend / Your cousin / Your coworker","setup":"one short line about their situation that makes this story useful to them","mission":"what to achieve with the story, under a minute, e.g. Use today\'s story to calm her down. Under a minute."}',
-  room: '{"format":"room","name":"a relaxed venue, e.g. Open mic at a small café","size":"~30 people","setup":"one short line on the crowd\'s mood","mission":"Grab them in the first 10 seconds. Then tell today\'s story."}',
-  situation: '{"format":"situation","name":"a first name","where":"2-3 words, e.g. Birthday dinner","who":"2-3 words, e.g. Just met them","mood":"one word","setup":"who they are, e.g. A friend of a friend, turns to you","opener":"the exact casual line they say that invites this story naturally","mission":"Tell them today\'s story the way you would at a dinner table. Keep it short, then ask them a question back."}'
+  listener: 'one person the learner knows who needs this idea right now. name = their first name; desc = who they are to the learner WITHOUT their name (e.g. "your friend from college"); where/who/mood = 1-3 words each (who = relation, e.g. "Close friend"); opener = the exact worried or curious line they say to the learner that makes this story useful to them; mission = what to achieve with the story for this person, under a minute; highlight = the key 3-6 word part of the mission, copied exactly from it',
+  room: 'a small live audience. name = "The host"; desc = the venue in a few words (e.g. "open mic at a café"); where = 2-3 words venue; who = audience size, e.g. "~30 people"; mood = one word; opener = the exact line the host says to introduce the learner to the room; mission = what to do with this crowd, starting with grabbing them in the first 10 seconds; highlight = the key 3-6 word part of the mission, copied exactly from it',
+  situation: 'a real-life moment with someone the learner barely knows. name = their first name; desc = who they are WITHOUT their name (e.g. "a friend of a friend"); where/who/mood = 1-3 words each; opener = the exact casual line they say that naturally invites this story; mission = how to share the story in THIS specific setting (fit the place, never mention a different place), keep it short, then ask them a question back; highlight = the key 3-6 word part of the mission, copied exactly from it'
 };
-
-async function makeDailyContent() {
-  const d = day();
-  const yday = S.days[dkey(addDays(new Date(), -1))] || {};
+function avoidList() {
+  const all = S.usedWords.concat(S.known, S.words.map((w) => w.word)).map((w) => String(w).toLowerCase());
+  return Array.from(new Set(all)).slice(-120);
+}
+function storyPrompt(i, format, interest) {
+  const L = LEVELS[S.level] || LEVELS[3];
+  const label = ['Story of the day', 'From your interests', 'Wildcard'][i];
+  const avoid = avoidList();
+  return `You write content for a daily speaking-practice app for an adult who wants to speak clearly and confidently in conversation and in discussions.
+Write ONE story. Label: "${label}". Topic: ${interest ? 'within "' + interest + '"' : 'any surprising everyday idea'}.
+Reading level: ${L.read}. Warm, spoken-friendly prose with one surprising idea that is easy to retell out loud. Exactly 5 paragraphs, no lists. Avoid specific statistics, dates, quotes or named studies unless you are certain they are true; explain ideas instead.
+"words": 4 items at this level: ${L.words}. Each must appear EXACTLY (same spelling and form) somewhere in the paragraphs, so weave them in naturally.${avoid.length ? ' Never use any of these as "words" (the learner already has them): ' + avoid.join(', ') + '.' : ''}
+"keywords": ${L.keys} short cue phrases (2-4 words) that follow the story in order.
+"audience": ${AUDIENCE_SPEC[format]}.
+"mission": a small real-world task: share this idea with one real person today in under 30 seconds, with 2 short practical tips and an easier version.
+${i === 0 ? '"wordOfDay": one more word or phrase at this level that is NOT among the story words and not in the never-use list.' : ''}
+Return ONLY JSON: {"story":{"label":"${label}","topic":"1-2 words","title":"hooky headline, max 10 words","teaser":"two short sentences that make someone want to read it","minutes":3,"paragraphs":["",""],"keywords":[""],"words":[{"word":"","say":"pronunciation respelling like kun-SEED","pos":"part of speech","meaning":"plain meaning, max 14 words","example":"one natural example sentence"}],"audience":{"format":"${format}","name":"","desc":"","where":"","who":"","mood":"","opener":"","mission":"","highlight":""},"mission":{"text":"","tips":["",""],"easier":""}}${i === 0 ? ',"wordOfDay":{"word":"","say":"","pos":"","meaning":"","example":""}' : ''}}`;
+}
+const building = {};
+function makeDay(k = today()) {
+  if (building[k]) return building[k];
+  const d = (S.days[k] = S.days[k] || {});
+  if (d.content && d.content.stories && d.content.stories.filter(Boolean).length === 3) return Promise.resolve(d.content);
+  const prevK = dkey(addDays(new Date(k + 'T12:00:00'), -1));
+  const prev = S.days[prevK] || {};
+  const prevFormat = prev.format || (prev.content && prev.content.stories && prev.content.stories[0] && prev.content.stories[0].audience.format);
   let formats = shuffle(FORMATS);
-  if (yday.format && formats[0] === yday.format) formats = [formats[1], formats[0], formats[2]];
-  const interests = S.interests.length ? S.interests.join(', ') : 'everyday life, psychology, technology';
-  const avoid = S.usedWords.slice(-60).join(', ');
-  const prompt = `You write content for a daily speaking-practice app. The learner is an adult who wants to speak more clearly and confidently. Their interests: ${interests}.
-Return ONLY JSON in this exact shape:
-{"stories":[STORY,STORY,STORY],"wordOfDay":{"word":"","say":"pronunciation respelling like ar-TIK-yuh-late","pos":"part of speech","meaning":"short, plain meaning","example":"one natural example sentence"}}
-STORY = {"label":"","topic":"1-2 word topic","title":"a hooky headline, max 10 words","teaser":"two short sentences that make someone want to read it","minutes":3,"paragraphs":["5 short paragraphs"],"keywords":["5 short cue phrases (2-4 words) that follow the story in order"],"words":[{"word":"","say":"","pos":"","meaning":"","example":""}],"audience":AUDIENCE,"mission":{"text":"a small real-world task: share this idea with one real person today in under 30 seconds","tips":["2 short practical tips"],"easier":"an easier version, e.g. send it as a voice note"}}
-Story 1: label "Story of the day", from one of the interests. Story 2: label "From your interests", a different interest. Story 3: label "Wildcard", any surprising everyday idea.
-Use these audiences, in order: story 1 = ${AUDIENCE_SPEC[formats[0]]}; story 2 = ${AUDIENCE_SPEC[formats[1]]}; story 3 = ${AUDIENCE_SPEC[formats[2]]}.
-Rules: each story 170-220 words, warm conversational English (B1-B2 level), one surprising idea, easy to retell out loud. No lists inside paragraphs. Avoid specific statistics, dates, quotes or named studies unless you are certain they are true; explain ideas instead. "words": 3-4 useful everyday words or short phrases that appear EXACTLY (same spelling and form) in that story's paragraphs. wordOfDay: a useful everyday word that is not in the stories${avoid ? ', and is not one of: ' + avoid : ''}. Names may be Indian or international.`;
-  const c = await gemini(prompt);
-  if (!c.stories || c.stories.length < 1) throw new Error('The AI did not send stories. Try again.');
-  c.stories.forEach((s, i) => { s.audience = s.audience || {}; s.audience.format = FORMATS.includes(s.audience.format) ? s.audience.format : formats[i] || 'listener'; });
-  d.content = c;
-  if (c.wordOfDay && c.wordOfDay.word) S.usedWords.push(c.wordOfDay.word.toLowerCase());
-  save();
-  return c;
+  if (prevFormat && formats[0] === prevFormat) formats = [formats[1], formats[0], formats[2]];
+  const ints = shuffle(S.interests.length ? S.interests : ['psychology', 'technology', 'everyday life']);
+  d.content = d.content || { stories: [null, null, null] };
+  if (!d.content.stories) d.content.stories = [null, null, null];
+  const jobs = [0, 1, 2].map((i) => {
+    if (d.content.stories[i]) return Promise.resolve();
+    return gemini(storyPrompt(i, formats[i], i < 2 ? ints[i % ints.length] : ''), { thinking: 'low' }).then((out) => {
+      const st = out.story || out;
+      st.audience = Object.assign({ format: formats[i] }, st.audience || {});
+      if (!FORMATS.includes(st.audience.format)) st.audience.format = formats[i];
+      d.content.stories[i] = st;
+      if (out.wordOfDay && out.wordOfDay.word) { d.content.wordOfDay = out.wordOfDay; S.usedWords.push(out.wordOfDay.word.toLowerCase()); }
+      (st.words || []).forEach((w) => w.word && S.usedWords.push(w.word.toLowerCase()));
+      save();
+      if (k === today() && ui.screen === 'home') render();
+    });
+  });
+  building[k] = Promise.allSettled(jobs).then((rs) => {
+    delete building[k];
+    const failed = rs.find((r) => r.status === 'rejected');
+    if (!d.content.stories.some(Boolean)) { delete d.content; save(); throw failed ? failed.reason : new Error('No stories came back. Try again.'); }
+    return d.content;
+  });
+  return building[k];
 }
 
 // ---------- speech recognition ----------
@@ -282,17 +330,18 @@ const SCREENS = {
     const needCheckin = y.missionAccepted && !y.checkin;
 
     let storyBlock;
-    if (ui.err) storyBlock = errBox(ui.err, 'loadDaily');
-    else if (!c) storyBlock = loading("Writing today's stories…");
+    const shown = c && c.stories ? c.stories.map((s, j) => ({ s, j })).filter((x) => x.s) : [];
+    if (ui.err && !shown.length) storyBlock = errBox(ui.err, 'loadDaily');
+    else if (!shown.length) storyBlock = loading("Writing today's stories…");
     else {
-      const i = ui.slide || 0;
+      const i = Math.min(ui.slide || 0, shown.length - 1);
       storyBlock = `<div class="storycard">
-        <div class="dots" aria-hidden="true">${c.stories.map((_, j) => `<i class="${j === i ? 'on' : ''}"></i>`).join('')}</div>
-        <div class="slides" id="slides" aria-label="Today's stories, swipe for more">${c.stories.map((s, j) => `
+        <div class="dots" aria-hidden="true">${shown.map((_, n) => `<i class="${n === i ? 'on' : ''}"></i>`).join('')}</div>
+        <div class="slides" id="slides" aria-label="Today's stories, swipe for more">${shown.map(({ s, j }) => `
           <div class="slide" role="button" tabindex="0" data-a="openStory" data-i="${j}" aria-label="Read: ${esc(s.title)}">
             <div class="row gap10" style="padding-right:56px"><span class="pill">${esc(s.label)}</span><span style="font-size:12px;color:#D9C3A6">${esc(s.topic)} · ${esc(s.minutes || 3)} min</span></div>
             <h1>${esc(s.title)}</h1><p>${esc(s.teaser)}</p></div>`).join('')}</div>
-        <button class="questrow" data-a="openStory" data-i="current">
+        <button class="questrow" data-a="openStory" data-i="current" data-map="${shown.map((x) => x.j).join(',')}">
           <span class="stack gap4"><span style="font-size:13px;font-weight:600">${d.complete ? "Today's quest is done ✓" : "Today's quest starts here"}</span>
           <span style="font-size:12px;color:#D9C3A6">${d.complete ? 'Read it again any time' : 'Read → Retell → Feedback · 15 min'}</span></span>
           <span class="arrowdot">${I.arrow()}</span></button></div>`;
@@ -304,8 +353,9 @@ const SCREENS = {
         <button class="speak" data-a="say" data-v="${esc(w.word)}" aria-label="Hear pronunciation">${I.speaker}</button></div>
         <span class="muted" style="font-size:13px">${esc(w.say)} · ${esc(w.pos)}</span></div>
       <div class="stack gap10"><p style="font-size:17px;line-height:1.45">${esc(w.meaning)}</p><p class="example">“${esc(w.example)}”</p></div>
-      <div class="row gap8" style="padding-top:14px;border-top:1px solid var(--line)">${I.target}<span style="font-size:13px;color:var(--accent)">Use it once when you retell today's story</span></div></section>` : '';
-    const past = Object.keys(S.days).filter((k) => k !== today() && S.days[k].content).sort().reverse().slice(0, 4);
+      <div class="row between gap8" style="padding-top:14px;border-top:1px solid var(--line)"><span class="row gap8">${I.target}<span style="font-size:13px;color:var(--accent)">Use it once when you retell today's story</span></span>
+        <button class="toggle" data-a="knowWord" data-v="${esc(w.word)}">${S.known.includes(w.word.toLowerCase()) ? 'Noted' : 'I know this'}</button></div></section>` : '';
+    const past = Object.keys(S.days).filter((k) => k < today() && S.days[k].content && (S.days[k].content.stories || [])[S.days[k].storyIdx || 0]).sort().reverse().slice(0, 4);
     const pastBlock = past.length ? `<section class="stack gap12"><div class="row between"><h2 class="display" style="font-size:19px;font-weight:600">Earlier stories</h2><button class="btn link" style="width:auto;min-height:32px" data-a="nav" data-to="stories">See all</button></div>
       <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">${past.map((k, n) => {
         const s = S.days[k].content.stories[S.days[k].storyIdx || 0];
@@ -352,6 +402,7 @@ const SCREENS = {
         <div class="stack gap4"><div class="row gap10"><span class="display" style="font-size:30px;font-weight:700;line-height:1.1">${esc(ui.sheet.word)}</span><button class="speak" data-a="say" data-v="${esc(ui.sheet.word)}" aria-label="Hear pronunciation">${I.speaker}</button></div>
         <span class="muted" style="font-size:13px">${esc(ui.sheet.say)} · ${esc(ui.sheet.pos)}</span></div>
         <div class="stack gap10"><p style="font-size:17px;line-height:1.45">${esc(ui.sheet.meaning)}</p><p class="example">“${esc(ui.sheet.example)}”</p></div>
+        <button class="toggle" style="align-self:flex-start" data-a="knowWord" data-v="${esc(ui.sheet.word)}">${S.known.includes(String(ui.sheet.word).toLowerCase()) ? 'Noted: you know this one' : 'I already know this word'}</button>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><button class="btn ghost small" data-a="saveWord">${S.words.some((w) => w.word.toLowerCase() === ui.sheet.word.toLowerCase()) ? 'Saved' : 'Save word'}</button><button class="btn primary small" data-a="closeSheet">Got it</button></div>`}
       </div></section>` : '';
     const isPast = !!ui.past;
@@ -372,19 +423,19 @@ const SCREENS = {
     const phase = ui.phase || 'ready';
     const w = d.content.wordOfDay;
     const keys = (s.keywords || []).map((k) => `<span class="chip">${esc(k)}</span>`).join('');
+    const quietKeys = (s.keywords || []).map((k) => `<span class="qchip">${esc(k)}</span>`).join('');
     if (phase === 'ready') {
       const showKeys = ui.hideKeys !== true;
       return `<section class="screen">${topbar('Step 2 of 3 · Retell', 1, 'read', '7 min')}
         <div class="content has-foot gap20">
           ${audienceCard(a)}
-          <section class="stack gap10"><div class="row between"><span class="label">Keywords to lean on</span><button class="toggle" data-a="toggleKeys">${showKeys ? 'Hide' : 'Show'}</button></div>
-            ${showKeys ? `<div class="row wrap gap8">${keys}</div>` : '<p class="example">Hard mode: no keywords. Just the idea.</p>'}</section>
-          ${w ? `<div class="row gap10" style="padding:14px;border-radius:14px;background:#1C1A16;border:1px solid #3A3222">${I.target}<span style="font-size:14px">Try to use <b style="color:var(--accent)">${esc(w.word)}</b> once</span></div>` : ''}
-          <section class="stack gap8"><span class="label">One rule: keep going</span><p style="font-size:14px;line-height:1.55;color:#C9C5BC">Don't restart. If a word slips away, pause, or say it another way. Pauses are fine.</p></section>
+          <section class="stack gap12"><div class="row between"><span class="label" style="color:#8E8A83">If you get stuck</span><button class="toggle" data-a="toggleKeys">${showKeys ? 'Hide' : 'Show'}</button></div>
+            ${showKeys ? `<div class="row wrap gap6">${quietKeys}</div>` : '<p class="note">Hard mode: no keywords. Just the idea.</p>'}
+            ${w ? `<span style="font-size:13px;color:var(--muted)">Bonus: use <b style="color:var(--accent)">${esc(w.word)}</b> once</span>` : ''}</section>
           ${!SR ? errBox('This browser cannot listen. Open the app in Chrome on Android or a computer.') : ''}
           ${ui.err ? errBox(ui.err) : ''}
         </div>
-        <div class="foot"><div class="foot-inner"><button class="btn primary" data-a="startRec" ${SR ? '' : 'disabled'}>${I.mic('#1A1305')} ${startLabel(a)}</button></div></div></section>`;
+        <div class="foot"><div class="foot-inner"><button class="btn primary" data-a="startRec" ${SR ? '' : 'disabled'}>${I.mic('#1A1305')} ${startLabel(a)}</button><span class="muted" style="font-size:12px">Pauses are fine. Don't restart.</span></div></div></section>`;
     }
     if (phase === 'rec') {
       return `<section class="screen">${topbar('Step 2 of 3 · Retell', 1, 'retell', '')}
@@ -521,9 +572,9 @@ const SCREENS = {
 
   // ----- tabs -----
   stories() {
-    const ks = Object.keys(S.days).filter((k) => S.days[k].content).sort().reverse();
+    const ks = Object.keys(S.days).filter((k) => k <= today() && S.days[k].content && (S.days[k].content.stories || []).some(Boolean)).sort().reverse();
     return `<section class="screen"><div class="content has-dock gap16"><h1 class="display" style="font-size:28px;font-weight:700">Stories</h1>
-      ${ks.length ? ks.map((k) => S.days[k].content.stories.map((s, i) => `<button class="list-item" data-a="openPast" data-k="${k}" data-i="${i}"><span class="stack gap4"><span class="muted" style="font-size:12px">${esc(k)} · ${esc(s.label)}</span><span style="font-size:15px;font-weight:600;line-height:1.35">${esc(s.title)}</span></span>${S.days[k].complete && (S.days[k].storyIdx || 0) === i ? I.check : ''}</button>`).join('')).join('') : '<p class="muted">Your stories will collect here.</p>'}
+      ${ks.length ? ks.map((k) => S.days[k].content.stories.map((s, i) => !s ? '' : `<button class="list-item" data-a="openPast" data-k="${k}" data-i="${i}"><span class="stack gap4"><span class="muted" style="font-size:12px">${esc(k)} · ${esc(s.label)}</span><span style="font-size:15px;font-weight:600;line-height:1.35">${esc(s.title)}</span></span>${S.days[k].complete && (S.days[k].storyIdx || 0) === i ? I.check : ''}</button>`).join('')).join('') : '<p class="muted">Your stories will collect here.</p>'}
     </div>${navbar('stories')}</section>`;
   },
   words() {
@@ -550,6 +601,7 @@ const SCREENS = {
         <label class="field">Gemini API key<input type="password" id="skey" value="${esc(S.apiKey)}" autocomplete="off"></label>
         <label class="field">AI model<input type="text" id="smodel" value="${esc(S.model)}" placeholder="${DEFAULT_MODELS[0]}"><span class="note" style="font-weight:400">Leave empty to pick automatically. Change it if Google retires a model.</span></label>
         <label class="field">Speech language<select id="slang">${[['en-IN', 'English (India)'], ['en-US', 'English (US)'], ['en-GB', 'English (UK)'], ['hi-IN', 'Hindi']].map(([v, t]) => `<option value="${v}" ${S.lang === v ? 'selected' : ''}>${t}</option>`).join('')}</select><span class="note" style="font-weight:400">English (India) usually understands Indian accents best.</span></label>
+        <label class="field">Level<select id="slevel">${[1, 2, 3, 4].map((n) => `<option value="${n}" ${S.level === n ? 'selected' : ''}>${n}. ${LEVELS[n].name}</option>`).join('')}</select><span class="note" style="font-weight:400">Goes up by itself after 7 finished quests. Words you mark “I already know this” are never taught again (${S.known.length} so far).</span></label>
         <button class="btn primary small" data-a="saveSettings">Save</button>
         <div class="stack gap10" style="padding-top:12px;border-top:1px solid var(--line)"><span class="label">Interests</span><p style="font-size:15px">${esc(S.interests.join(', '))}</p><button class="btn ghost small" data-a="editInterests">Change interests</button></div>
         <div class="stack gap10" style="padding-top:12px;border-top:1px solid var(--line)"><span class="label">Today</span><button class="btn ghost small" data-a="newStories">Write new stories for today</button><p class="note">Use this if today's stories failed to load properly. It replaces them.</p></div>
@@ -558,29 +610,32 @@ const SCREENS = {
 };
 
 function audienceCard(a) {
-  const f = a.format;
-  if (f === 'room') {
-    const seats = [0, 1, 2].map(() => '<div>' + '<i></i>'.repeat(9) + '</div>').join('');
-    return `<section class="aud room" aria-label="Tonight's room"><div class="row between"><span class="label">Tonight's room</span><span style="font-size:12px;color:var(--ink)">${esc(a.size || '~30 people')}</span></div>
-      <div class="stack gap4"><span class="display" style="font-size:22px;font-weight:700">${esc(a.name)}</span><span style="font-size:13px;color:var(--sub)">${esc(a.setup)}</span></div>
-      <div class="seats" aria-hidden="true">${seats}</div>
-      <div style="padding:12px 14px;border-radius:14px;background:var(--deep)" class="stack gap4"><span class="label">Your mission</span><span style="font-size:16px;line-height:1.45">${esc(a.mission)}</span></div></section>`;
-  }
-  if (f === 'situation') {
-    return `<section class="aud situation" aria-label="The situation"><span class="label">The situation</span>
-      <div class="facts"><div><span class="label" style="font-size:10px">Where</span><b style="font-size:14px">${esc(a.where)}</b></div><div><span class="label" style="font-size:10px">Who</span><b style="font-size:14px">${esc(a.who)}</b></div><div><span class="label" style="font-size:10px">Mood</span><b style="font-size:14px">${esc(a.mood)}</b></div></div>
-      <div class="row gap10" style="align-items:flex-start">${avatar(a, 40)}<div class="stack gap4"><span style="font-size:13px;color:var(--sub)">${esc(a.name)}. ${esc(a.setup)}</span><p class="bubble" style="background:var(--deep)">“${esc(a.opener)}”</p></div></div>
-      <div style="padding:12px 14px;border-radius:14px;background:var(--deep)" class="stack gap4"><span class="label">Your mission</span><span style="font-size:15px;line-height:1.45">${esc(a.mission)}</span></div></section>`;
-  }
-  return `<section class="aud listener" aria-label="Today's listener"><span class="label">Today's listener</span>
-    <div class="row gap12">${avatar(a, 52)}<div class="stack gap4"><span class="display" style="font-size:20px;font-weight:700">${esc(a.name)}</span><span style="font-size:13px;color:var(--sub)">${esc(a.relation)}. ${esc(a.setup)}</span></div></div>
-    <div style="padding:12px 14px;border-radius:14px;background:var(--deep)" class="stack gap4"><span class="label">Your mission</span><span style="font-size:16px;line-height:1.45">${esc(a.mission)}</span></div></section>`;
+  // stories made before this update used other field names
+  a = Object.assign({}, a, { opener: a.opener || a.setup || '', desc: a.desc || a.relation || (a.format === 'room' ? a.name : a.setup) || '', where: a.where || (a.format === 'room' ? a.name : ''), who: a.who || a.size || a.relation || '', mood: a.mood || '' });
+  if (a.format === 'room' && !/host/i.test(a.name || '')) a.name = 'The host';
+  const fact = (k, v) => `<div class="fact"><span>${esc(k)}</span><b>${esc(v || '—')}</b></div>`;
+  const whoLabel = a.format === 'room' ? 'Crowd' : 'Who';
+  const title = a.format === 'room' ? 'Tonight' : a.format === 'listener' ? "Today's listener" : 'The situation';
+  const mission = String(a.mission || '');
+  const hl = String(a.highlight || '');
+  const missionHtml = hl && mission.includes(hl) ? esc(mission).replace(esc(hl), `<b style="color:var(--accent)">${esc(hl)}</b>`) : esc(mission);
+  const face = a.format === 'room' ? `<span class="avatar" style="width:28px;height:28px;background:var(--av)">${I.mic('#1E1426', 14)}</span>` : avatar(a, 28);
+  const nameRe = new RegExp('^\\s*' + String(a.name || '').replace(/[^\w]/g, '') + '\\b[,.:]?\\s*', 'i');
+  const desc = String(a.desc || '').replace(nameRe, '');
+  return `<section class="aud ${a.format}" aria-label="${title}">
+      <div class="facts">${fact('Where', a.where)}<i></i>${fact(whoLabel, a.who)}<i></i>${fact('Mood', a.mood)}</div>
+      <div class="rule"></div>
+      <div class="stack gap12"><p class="display" style="font-size:26px;font-weight:700;line-height:1.2">“${esc(a.opener)}”</p>
+        <div class="row gap10">${face}<span style="font-size:14px;color:var(--sub)"><b style="color:var(--text)">${esc(a.name)}</b>${desc ? ' · ' + esc(desc) : ''}</span></div></div>
+    </section>
+    <section class="card stack gap8" style="padding:16px"><span class="label">Your mission</span><p style="font-size:16px;line-height:1.5">${missionHtml}</p></section>`;
 }
-function startLabel(a) { return a.format === 'room' ? 'Step up to the mic' : a.format === 'situation' ? 'Answer ' + esc(a.name) : 'Start talking to ' + esc(a.name); }
+function startLabel(a) { return a.format === 'room' ? 'Step up to the mic' : a.format === 'situation' ? 'Answer ' + esc(a.name) : 'Talk to ' + esc(a.name); }
 
 // ---------- after-render hooks ----------
 after.home = () => {
-  if (!day().content && !ui.err && !dailyLoading) actions.loadDaily();
+  const c = day().content;
+  if ((!c || !c.stories || c.stories.filter(Boolean).length < 3) && !ui.err && !dailyLoading) actions.loadDaily();
   const el = document.getElementById('slides');
   if (el) {
     el.scrollLeft = (ui.slide || 0) * (el.clientWidth + 48);
@@ -621,19 +676,24 @@ const actions = {
     catch (e) { ui.busy = false; ui.err = e.message; render(); }
   },
   editInterests() { go('onb1', { picks: S.interests.slice() }); },
+  knowWord(ds) {
+    const w = String(ds.v || '').toLowerCase(); if (!w) return;
+    if (!S.known.includes(w)) { S.known.push(w); save(); toast("Got it. You won't be taught this one again."); }
+    render();
+  },
 
   // home
   async loadDaily() {
     if (dailyLoading) return;
     dailyLoading = true; ui.err = '';
     let err = '';
-    try { await makeDailyContent(); } catch (e) { err = e.message; }
+    try { await makeDay(today()); } catch (e) { err = e.message; }
     dailyLoading = false;
     if (ui.screen === 'home') { ui.err = err; render(); }
   },
   openStory(ds) {
     const d = day();
-    const i = ds.i === 'current' ? (ui.slide || 0) : Number(ds.i);
+    const i = ds.i === 'current' ? Number((ds.map || '0').split(',')[ui.slide || 0] || 0) : Number(ds.i);
     if (!d.complete && d.storyIdx !== i) { d.storyIdx = i; d.retell = d.reaction = d.answer = d.feedback = d.redo = null; save(); }
     else if (d.storyIdx === undefined) { d.storyIdx = i; save(); }
     go('read', { past: null });
@@ -667,7 +727,9 @@ const actions = {
     const d = day();
     d.retell = r; d.metrics = metrics(r); d.reaction = null; d.answer = null; d.feedback = null; d.redo = null;
     d.format = story().audience.format;
+    delete pending.reaction; delete pending.feedback;
     save(); ui.phase = 'done'; render();
+    if (r.text) ensureReaction().catch(() => {});
   },
   retryRec(ds) {
     const d = day();
@@ -677,15 +739,19 @@ const actions = {
 
   // reply
   async loadReply() {
-    const d = day(), s = story(), a = s.audience;
+    const d = day();
     if (!d.retell || !d.retell.text) return go('retell', { phase: 'ready' });
-    const who = a.format === 'room' ? `a crowd at "${a.name}" (${a.setup})` : `${a.name} — ${a.relation || a.setup}. ${a.setup || ''}`;
+    try { await ensureReaction(); if (ui.screen === 'reply') { ui.phase = 'show'; render(); } }
+    catch (e) { if (ui.screen === 'reply') { ui.phase = 'err'; ui.err = e.message; render(); } }
+  },
+  async _reaction() {
+    const d = day(), s = story(), a = s.audience;
+    const who = a.format === 'room' ? `a crowd at ${a.desc || a.where} (${a.who}, mood: ${a.mood})` : `${a.name}, ${a.desc || ''} (where: ${a.where}, mood: ${a.mood}). Their opening line was: "${a.opener}"`;
     const prompt = `You are role-playing the audience in a speaking-practice app. Audience: ${who}. The speaker was asked: "${a.mission}". They retold a story titled "${s.title}".
 What the speaker actually said (from speech recognition, may contain misheard words): """${d.retell.text}"""
 React in character to what they actually said, not to the original story. Be warm but honest: if it was very short or confusing, react naturally to that. Keep it to one or two spoken sentences.
 Return ONLY JSON: {"reaction":"...","questions":[${a.format === 'room' ? '{"from":"a first name","text":"a short audience question"},{"from":"another first name","text":"a different short question"}' : '{"text":"one natural follow-up question that invites a 20-second answer"}'}]}`;
-    try { d.reaction = await gemini(prompt); save(); if (ui.screen === 'reply') { ui.phase = 'show'; render(); } }
-    catch (e) { if (ui.screen === 'reply') { ui.phase = 'err'; ui.err = e.message; render(); } }
+    d.reaction = await gemini(prompt, { tier: 'lite', thinking: 'minimal' }); save();
   },
   answerQ(ds) {
     const q = day().reaction.questions[Number(ds.i)];
@@ -697,14 +763,20 @@ Return ONLY JSON: {"reaction":"...","questions":[${a.format === 'room' ? '{"from
   async stopAnswer() {
     stopTick();
     const r = await recorder.stop();
-    const d = day(); d.answer = Object.assign({ question: ui.q }, r); d.feedback = null; save();
+    const d = day(); d.answer = Object.assign({ question: ui.q }, r); d.feedback = null; delete pending.feedback; save();
     ui.phase = 'show'; render();
+    ensureFeedback().catch(() => {});
   },
 
   // feedback
   async loadFeedback() {
-    const d = day(), s = story(), a = s.audience, m = d.metrics || {};
+    const d = day();
     if (!d.retell || !d.retell.text) return go('retell', { phase: 'ready' });
+    try { await ensureFeedback(); if (ui.screen === 'feedback') { ui.phase = 'show'; render(); } }
+    catch (e) { if (ui.screen === 'feedback') { ui.phase = 'err'; ui.err = e.message; render(); } }
+  },
+  async _feedback() {
+    const d = day(), s = story(), a = s.audience, m = d.metrics || {};
     const w = d.content.wordOfDay;
     const prompt = `You are an experienced, honest speaking coach. Give feedback on one short spoken retelling. Principles: be specific and quote the speaker's own words; never more than ONE fix; grammar fixes only for real, clear errors (max 2, skip if none); do not comment on accent; treat pauses as normal planning, not failure; no generic praise.
 Context: the speaker read a story titled "${s.title}" and retold it to ${a.format === 'room' ? 'a room: ' + a.name : a.name} with this mission: "${a.mission}".
@@ -713,16 +785,17 @@ ${d.answer && d.answer.text ? `Then they were asked "${d.answer.question}" and a
 Measured: ${m.secs}s speaking, ${m.wpm} words per minute, ${m.fillers} fillers detected, ${m.pauses} pauses over 3 seconds. The word of the day was "${w ? w.word : ''}".
 Return ONLY JSON:
 {"worked":"one specific thing that worked, max 18 words","didnt":"one specific thing that didn't work, max 16 words","fix":{"title":"the single highest-impact fix, max 6 words","why":"why it matters for the listener, max 25 words","said":"an exact short quote from the transcript where it showed up, max 14 words, or empty","try":"how they could have said that part instead, max 18 words"},"grammar":[{"said":"exact quote","better":"corrected version","why":"one short reason"}],"insights":[{"title":"max 7 words","text":"max 30 words, about HOW they spoke, using the measurements and the transcript"},{"title":"","text":""}],"usedWord":true}`;
-    try {
-      d.feedback = await gemini(prompt, { temperature: 0.5 });
-      d.feedback.fix = d.feedback.fix || { title: 'Keep going', why: '', said: '', try: '' };
-      if (!d.complete) {
-        d.complete = true;
-        S.sessions.push(Object.assign({ date: today(), format: a.format }, d.metrics || {}));
-      }
-      save();
-      if (ui.screen === 'feedback') { ui.phase = 'show'; render(); }
-    } catch (e) { if (ui.screen === 'feedback') { ui.phase = 'err'; ui.err = e.message; render(); } }
+    const fb = await gemini(prompt, { temperature: 0.5, thinking: 'low' });
+    fb.fix = fb.fix || { title: 'Keep going', why: '', said: '', try: '' };
+    d.feedback = fb;
+    if (!d.complete) {
+      d.complete = true;
+      S.sessions.push(Object.assign({ date: today(), format: a.format, level: S.level }, d.metrics || {}));
+      S.levelCount = (S.levelCount || 0) + 1;
+      if (S.levelCount >= 7 && S.level < 4) { S.level++; S.levelCount = 0; setTimeout(() => toast('Level up: ' + LEVELS[S.level].name + '. Stories and words get harder from tomorrow.'), 600); }
+    }
+    save();
+    makeDay(dkey(addDays(new Date(), 1))).catch(() => {}); // write tomorrow's stories now, so tomorrow opens instantly
   },
   acc(ds) { const cur = ui.open === undefined ? 'grammar' : ui.open; ui.open = cur === ds.v ? null : ds.v; render(); },
   startRedo() {
@@ -738,7 +811,7 @@ Return ONLY JSON:
     ui.phase = 'show'; render();
     if (!r.text) return;
     try {
-      const out = await gemini(`A speaking coach asked a learner to redo one part. The fix was: "${d.feedback.fix.title}" (${d.feedback.fix.why}). Suggested: "${d.feedback.fix.try}". The learner now said: """${r.text}""". Return ONLY JSON {"comment":"one honest, specific, encouraging sentence, max 22 words, on whether this version is better and why"}`, { temperature: 0.4 });
+      const out = await gemini(`A speaking coach asked a learner to redo one part. The fix was: "${d.feedback.fix.title}" (${d.feedback.fix.why}). Suggested: "${d.feedback.fix.try}". The learner now said: """${r.text}""". Return ONLY JSON {"comment":"one honest, specific, encouraging sentence, max 22 words, on whether this version is better and why"}`, { temperature: 0.4, tier: 'lite', thinking: 'minimal' });
       d.redo.comment = out.comment || ''; save(); if (ui.screen === 'feedback') render();
     } catch (e) { /* the redo text is still shown */ }
   },
@@ -752,12 +825,14 @@ Return ONLY JSON:
   saveSettings() {
     S.apiKey = document.getElementById('skey').value.trim();
     S.model = document.getElementById('smodel').value.trim();
-    S.lang = document.getElementById('slang').value; save(); toast('Saved');
+    S.lang = document.getElementById('slang').value;
+    const lv = Number(document.getElementById('slevel').value); if (lv !== S.level) { S.level = lv; S.levelCount = 0; }
+    save(); toast('Saved. Level changes apply to new stories.');
   },
   newStories() {
     const d = day();
     if (d.complete && !confirm('You already finished today\'s quest. Replace today\'s stories anyway?')) return;
-    delete d.content; delete d.storyIdx; ui.err = ''; save(); go('home');
+    delete d.content; delete d.storyIdx; d.retell = d.reaction = d.answer = d.feedback = d.redo = null; ui.err = ''; save(); go('home');
   }
 };
 
@@ -772,9 +847,22 @@ async function lookUp(word) {
   const sentence = (s.paragraphs || []).join(' ').split(/(?<=[.!?])\s+/).find((x) => new RegExp('\\b' + word.replace(/[^\w'’-]/g, '') + '\\b', 'i').test(x)) || '';
   ui.sheet = { word, loading: true }; render();
   try {
-    const out = await gemini(`Explain the word "${word}" as it is used in this sentence: "${sentence}". Return ONLY JSON {"word":"${word}","say":"simple pronunciation respelling like ar-TIK-yuh-late","pos":"part of speech","meaning":"plain, short meaning in this context, max 14 words","example":"a different natural example sentence"}`, { temperature: 0.3 });
+    const out = await gemini(`Explain the word "${word}" as it is used in this sentence: "${sentence}". Return ONLY JSON {"word":"${word}","say":"simple pronunciation respelling like ar-TIK-yuh-late","pos":"part of speech","meaning":"plain, short meaning in this context, max 14 words","example":"a different natural example sentence"}`, { temperature: 0.3, tier: 'lite', thinking: 'minimal' });
     if (ui.sheet && ui.sheet.word === word) { ui.sheet = Object.assign({ word }, out); render(); }
   } catch (e) { if (ui.sheet && ui.sheet.word === word) { ui.sheet = { word, err: e.message }; render(); } }
+}
+
+// ---------- background work: start AI calls early, share the result ----------
+const pending = {};
+function ensureReaction() {
+  const d = day(); if (d.reaction) return Promise.resolve(d.reaction);
+  if (!pending.reaction) pending.reaction = actions._reaction().catch((e) => { delete pending.reaction; throw e; });
+  return pending.reaction;
+}
+function ensureFeedback() {
+  const d = day(); if (d.feedback) return Promise.resolve(d.feedback);
+  if (!pending.feedback) pending.feedback = actions._feedback().catch((e) => { delete pending.feedback; throw e; });
+  return pending.feedback;
 }
 
 // ---------- events ----------

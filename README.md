@@ -54,8 +54,9 @@ Use the same link on your laptop in Chrome. Note that progress is stored separat
 ---
 
 ## Settings (gear icon on the home screen)
+- **Level:** 1 Everyday → 4 Expert. Starts at 3 (Advanced) and goes up by itself after 7 finished quests. Tap **I already know this** on any word and it's never taught again.
 - **Speech language:** English (India) usually understands Indian accents best. Hindi is also available.
-- **AI model:** leave it empty and the app picks one automatically. If Google retires a model and the app starts failing, type a current model name here (see https://ai.google.dev/gemini-api/docs/models).
+- **AI model:** leave it empty and the app picks one automatically (a fast model with low thinking for stories and feedback, and an even lighter one for word lookups and audience reactions). If Google retires a model and the app starts failing, type a current model name here (see https://ai.google.dev/gemini-api/docs/models).
 - **Write new stories for today:** use this if today's stories came out wrong.
 
 ---
