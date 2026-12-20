@@ -169,6 +169,21 @@ label.field { display: flex; flex-direction: column; gap: 8px; font-size: 14px; 
 
 .slide .row > span:last-child { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 
+/* beta: tabs, notes, saved, upgrade line, selection toolbar */
+.seg { display: grid; padding: 4px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); }
+.seg button { min-height: 40px; border-radius: 10px; border: none; background: transparent; color: var(--muted); font-size: 14px; font-weight: 500; }
+.seg button.on { background: #2A2A30; color: var(--text); font-weight: 600; }
+.dashed { min-height: 52px; border-radius: 16px; border: 1px dashed #3A3A40; background: transparent; font-size: 15px; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 8px; }
+.upgrade { display: flex; align-items: baseline; flex-wrap: wrap; gap: 6px 8px; padding: 12px 14px; border-radius: 12px; background: #1C1A16; border: 1px solid #3A3222; font-size: 14px; }
+.upgrade .was { color: var(--muted); text-decoration: line-through; }
+.reading { -webkit-user-select: text; user-select: text; }
+#seltool { position: fixed; z-index: 30; display: flex; gap: 2px; padding: 4px; border-radius: 14px; background: var(--text); box-shadow: 0 10px 28px rgba(0,0,0,.6); }
+#seltool[hidden] { display: none; }
+#seltool button { min-height: 40px; padding: 0 12px; border-radius: 10px; border: none; background: #121212; color: var(--text); font-size: 14px; font-weight: 600; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+#seltool button.plain { background: transparent; color: #121212; }
+.list-item svg { flex-shrink: 0; }
+.toggle { white-space: nowrap; flex-shrink: 0; }
+
 /* story card: fixed size, content never wider than the card */
 .slides { width: 100%; }
 .slide { min-width: 0; width: 100%; height: 232px; min-height: 0; overflow: hidden; }

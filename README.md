@@ -53,6 +53,12 @@ Use the same link on your laptop in Chrome. Note that progress is stored separat
 
 ---
 
+## What's in the app
+- **Home:** four stories (Story of the day + 3 from your interests), swipe between them. Word of the day with **New word**, **save** (bookmark) and an **Instead of … → say …** line.
+- **Reading:** tap any word for its meaning. Select any text to get **Save to notes / Read aloud**. Bookmark the story with the icon at the top.
+- **Stories tab:** **For you** (today's stories + extra reading, "Write 3 more stories") and **Saved**.
+- **Notebook:** your saved **Words** and **Notes**.
+
 ## Settings (gear icon on the home screen)
 - **Level:** 1 Everyday → 4 Expert. Starts at 3 (Advanced) and goes up by itself after 7 finished quests. Tap **I already know this** on any word and it's never taught again.
 - **Speech language:** English (India) usually understands Indian accents best. Hindi is also available.

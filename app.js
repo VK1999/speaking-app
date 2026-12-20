@@ -6,15 +6,48 @@
 
 // ---------- storage ----------
 const KEY = 'speakdaily.v1';
+const BETA_KEY = 'speakdaily.beta.v1';
 const MODELS = { main: ['gemini-3.5-flash', 'gemini-2.5-flash'], lite: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'] };
 const DEFAULT_MODELS = MODELS.main;
 const LEVELS = {
   1: { name: 'Everyday', read: 'B1: clear everyday English, short sentences, 170-210 words', words: 'useful everyday words and phrases a B1-B2 speaker may not use yet', keys: 5 },
   2: { name: 'Confident', read: 'B2: natural, varied sentences, 200-240 words', words: 'B2-C1 words and phrases for conversation and discussion', keys: 5 },
-  3: { name: 'Advanced', read: 'C1: rich, natural, slightly literary English with varied sentence structure and one or two idioms, 230-280 words, an idea with some nuance', words: 'natural expressions that fluent native speakers use in real conversation and smart discussion, but learners rarely produce: noun forms of phrasal verbs (e.g. "wind-down", "pushback", "follow-through", "trade-off"), vivid collocations and compound terms (e.g. "cue-reward loop", "low-hanging fruit", "diminishing returns", "a slow burn"), idioms (e.g. "by and large", "cut corners") and precise discussion words (e.g. "concede", "nuance", "candid"). Prefer expressions over single textbook words. Never basic words like articulate, important, interesting', keys: 4 },
-  4: { name: 'Expert', read: 'C1-C2: sophisticated, essay-like but still spoken-friendly English, 260-320 words, an idea with a twist or a counter-argument', words: 'advanced natural expressions for persuasive discussion and witty conversation: idioms, phrasal nouns, sharp collocations and precise words (e.g. "moot point", "tacit", "a double-edged sword", "move the goalposts", "path dependence"). Prefer expressions over single textbook words. Never basic words', keys: 3 }
+  3: { name: 'Advanced', read: 'C1: rich, natural, slightly literary English with varied sentence structure and one or two idioms, 230-280 words, an idea with some nuance', words: 'natural expressions that fluent native speakers use in real conversation and smart discussion, but learners rarely produce: noun forms of phrasal verbs (e.g. "wind-down", "pushback", "follow-through", "trade-off"), vivid collocations and compound terms (e.g. "cue-reward loop", "low-hanging fruit", "diminishing returns", "a slow burn"), idioms (e.g. "by and large", "cut corners") and precise discussion words (e.g. "concede", "nuance", "candid"). Prefer expressions over single textbook words. Never basic words like articulate, important, interesting. Every item must UPGRADE a plain phrase the learner would normally say', keys: 4 },
+  4: { name: 'Expert', read: 'C1-C2: sophisticated, essay-like but still spoken-friendly English, 260-320 words, an idea with a twist or a counter-argument', words: 'advanced natural expressions for persuasive discussion and witty conversation: idioms, phrasal nouns, sharp collocations and precise words (e.g. "moot point", "tacit", "a double-edged sword", "move the goalposts", "path dependence"). Prefer expressions over single textbook words, e.g. "a sticking point" (instead of "the main problem"), "a slow burn" (instead of "something that takes time"), "diminishing returns" (instead of "it stops helping after a while"). Never basic words. Every item must UPGRADE a plain phrase the learner would normally say; if you cannot name that plain phrase, pick a different item', keys: 3 }
 };
 const S = load();
+if (!S.betaInit) { S.level = Math.max(S.level || 3, 4); S.betaInit = true; }
+S.saved = S.saved || []; S.notes = S.notes || [];
+mergeBeta();
+// One-time move of everything saved while testing the beta (saved stories, notes, words, practice history) into this app.
+function mergeBeta() {
+  if (S.mergedBeta) return;
+  let B = null;
+  try { B = JSON.parse(localStorage.getItem(BETA_KEY)); } catch (e) { B = null; }
+  S.mergedBeta = true;
+  if (!B || !B.days) { save(); return; }
+  const uniq = (arr, key) => { const seen = new Set(); return arr.filter((x) => { const k = key(x); if (seen.has(k)) return false; seen.add(k); return true; }); };
+  // days: the beta's version wins (saved stories and notes point into it); keep finished quests from either side
+  Object.keys(B.days).forEach((k) => {
+    const mine = S.days[k] || {}, theirs = B.days[k];
+    const done = mine.complete || theirs.complete;
+    S.days[k] = Object.assign({}, mine, theirs, { complete: !!done, runs: Object.assign({}, mine.runs || {}, theirs.runs || {}) });
+    if (mine.missionAccepted) S.days[k].missionAccepted = true;
+    if (mine.checkin && !theirs.checkin) S.days[k].checkin = mine.checkin;
+  });
+  S.saved = uniq((B.saved || []).concat(S.saved), (x) => x.id);
+  S.notes = uniq((S.notes || []).concat(B.notes || []), (x) => x.text + '|' + x.id);
+  S.words = uniq((S.words || []).concat(B.words || []), (x) => String(x.word).toLowerCase());
+  S.known = Array.from(new Set((S.known || []).concat(B.known || [])));
+  S.usedWords = Array.from(new Set((S.usedWords || []).concat(B.usedWords || [])));
+  S.sessions = uniq((S.sessions || []).concat(B.sessions || []), (x) => [x.date, x.secs, x.words, x.format].join('|')).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+  S.level = Math.max(S.level || 3, B.level || 3);
+  S.levelCount = Math.max(S.levelCount || 0, B.levelCount || 0);
+  S.topicLog = Object.assign({}, S.topicLog || {}, B.topicLog || {});
+  if (!S.apiKey && B.apiKey) S.apiKey = B.apiKey;
+  if (!S.interests.length && (B.interests || []).length) S.interests = B.interests;
+  save();
+}
 Object.values(S.days).forEach((d) => { ['retell', 'reaction', 'answer', 'feedback', 'redo', 'metrics', 'retryUsed'].forEach((f) => { delete d[f]; }); });
 function load() {
   try {
@@ -24,7 +57,7 @@ function load() {
     return blank();
   }
 }
-function blank() { return { apiKey: '', model: '', lang: 'en-IN', interests: [], days: {}, words: [], sessions: [], usedWords: [], known: [], level: 3, levelCount: 0 }; }
+function blank() { return { apiKey: '', model: '', lang: 'en-IN', interests: [], days: {}, words: [], sessions: [], usedWords: [], known: [], level: 4, levelCount: 0, saved: [], notes: [] }; }
 function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Could not save on this device.'); } }
 
 // ---------- dates ----------
@@ -75,6 +108,11 @@ const I = {
   target: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#FFB84D" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/></svg>',
   gear: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>',
   chev: (open) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#A09C94" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" style="transform:rotate(${open ? 180 : 0}deg);transition:transform .2s;flex-shrink:0"><path d="M6 9l6 6 6-6"/></svg>`,
+  refresh: '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4v7h-7"/></svg>',
+  bookmark: (on) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="${on ? '#FFB84D' : 'none'}" stroke="${on ? '#FFB84D' : 'currentColor'}" stroke-width="1.9" stroke-linejoin="round" aria-hidden="true"><path d="M7 4h10v16l-5-4-5 4z"/></svg>`,
+  note: (c = 'currentColor') => `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="${c}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4h9l3 3v13H6z"/><path d="M9 11h6M9 15h4"/></svg>`,
+  trash: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12"/></svg>',
+  plus: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#FFB84D" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
   check: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#C6F36B" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>',
   today: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 8v4l3 2"/></svg>',
   grid: '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="2"/><rect x="13" y="4" width="7" height="7" rx="2"/><rect x="4" y="13" width="7" height="7" rx="2"/><rect x="13" y="13" width="7" height="7" rx="2"/></svg>',
@@ -146,39 +184,55 @@ function avoidList() {
   const all = S.usedWords.concat(S.known, S.words.map((w) => w.word)).map((w) => String(w).toLowerCase());
   return Array.from(new Set(all)).slice(-120);
 }
-function storyPrompt(i, format, interest) {
+function storyPrompt(i, format, interest, labelOverride) {
   const L = LEVELS[S.level] || LEVELS[3];
-  const label = ['Story of the day', 'From your interests', 'Wildcard'][i];
+  const label = labelOverride || ['Story of the day', 'From your interests', 'From your interests', 'From your interests'][i];
   const avoid = avoidList();
   return `You write content for a daily speaking-practice app for an adult who wants to speak clearly and confidently in conversation and in discussions.
-Write ONE story. Label: "${label}". Topic: ${interest ? 'within "' + interest + '" (pick a fresh angle inside it)' : 'any surprising everyday idea from a field NOT among: ' + (S.interests.join(', ') || 'none')}.${recentTitles().length ? ' Do not repeat or closely resemble these recent stories: ' + recentTitles().join(' | ') + '.' : ''}
+Write ONE story. Label: "${label}". Topic: ${interest ? 'within "' + interest + '" (pick a fresh angle inside it)' : 'the single most surprising, widely relevant idea you can think of today, from any field'}.${recentTitles().length ? ' Do not repeat or closely resemble these recent stories: ' + recentTitles().join(' | ') + '.' : ''}
 Reading level: ${L.read}. Warm, spoken-friendly prose with one surprising idea that is easy to retell out loud. Exactly 5 paragraphs, no lists. Avoid specific statistics, dates, quotes or named studies unless you are certain they are true; explain ideas instead.
 "words": 4 items at this level: ${L.words}. Each must appear EXACTLY (same spelling and form) somewhere in the paragraphs, so weave them in naturally.${avoid.length ? ' Never use any of these as "words" (the learner already has them): ' + avoid.join(', ') + '.' : ''}
 "keywords": ${L.keys} short cue phrases (2-4 words) that follow the story in order.
 "audience": ${AUDIENCE_SPEC[format]}.
 "mission": a small real-world task: share this idea with one real person today in under 30 seconds, with 2 short practical tips and an easier version.
 ${i === 0 ? '"wordOfDay": one more word or phrase at this level that is NOT among the story words and not in the never-use list.' : ''}
-Return ONLY JSON: {"story":{"label":"${label}","topic":"1-2 words","title":"hooky headline, max 10 words","teaser":"two short sentences that make someone want to read it","minutes":3,"paragraphs":["",""],"keywords":[""],"words":[{"word":"","say":"pronunciation respelling like kun-SEED","pos":"part of speech","meaning":"plain meaning, max 14 words","example":"one natural example sentence"}],"audience":{"format":"${format}","name":"","desc":"","where":"","who":"","mood":"","opener":"","mission":"","highlight":""},"mission":{"text":"","tips":["",""],"easier":""}}${i === 0 ? ',"wordOfDay":{"word":"","say":"","pos":"","meaning":"","example":""}' : ''}}`;
+Return ONLY JSON: {"story":{"label":"${label}","topic":"1-2 words","title":"hooky headline, max 10 words","teaser":"two short sentences that make someone want to read it","minutes":3,"paragraphs":["",""],"keywords":[""],"words":[{"word":"","say":"pronunciation respelling like kun-SEED","pos":"part of speech","meaning":"plain meaning, max 14 words","example":"one natural example sentence","instead":"the plain everyday phrase a learner would say instead (the thing this upgrades)"}],"audience":{"format":"${format}","name":"","desc":"","where":"","who":"","mood":"","opener":"","mission":"","highlight":""},"mission":{"text":"","tips":["",""],"easier":""}}${i === 0 ? ',"wordOfDay":{"word":"","say":"","pos":"","meaning":"","example":"","instead":""}' : ''}}`;
 }
 const building = {};
+let extraBusy = false;
+async function makeExtra() {
+  const d = day(); d.extra = d.extra || [];
+  const pool = shuffle(S.interests.length ? S.interests : ['psychology', 'technology', 'everyday life']);
+  const jobs = [0, 1, 2].map((n) => gemini(storyPrompt(1, FORMATS[n], pool[n % pool.length], 'Extra reading'), { thinking: 'low' }).then((out) => {
+    const st = out.story || out; st.label = 'Extra reading';
+    st.audience = Object.assign({ format: FORMATS[n] }, st.audience || {});
+    d.extra.push(st); (st.words || []).forEach((w) => w.word && S.usedWords.push(w.word.toLowerCase()));
+    save(); if (ui.screen === 'stories') render();
+  }));
+  const rs = await Promise.allSettled(jobs);
+  const bad = rs.find((r) => r.status === 'rejected');
+  if (bad && rs.every((r) => r.status === 'rejected')) throw bad.reason;
+}
 function makeDay(k = today()) {
   if (building[k]) return building[k];
   const d = (S.days[k] = S.days[k] || {});
-  if (d.content && d.content.stories && d.content.stories.filter(Boolean).length === 3) return Promise.resolve(d.content);
+  if (d.content && d.content.stories && d.content.stories.filter(Boolean).length === 4) return Promise.resolve(d.content);
   const prevK = dkey(addDays(new Date(k + 'T12:00:00'), -1));
   const prev = S.days[prevK] || {};
   const prevFormat = prev.format || (prev.content && prev.content.stories && prev.content.stories[0] && prev.content.stories[0].audience.format);
   let formats = shuffle(FORMATS);
   if (prevFormat && formats[0] === prevFormat) formats = [formats[1], formats[0], formats[2]];
+  formats.push(FORMATS[Math.floor(Math.random() * 3)]);
   const pool = S.interests.length ? S.interests : ['psychology', 'technology', 'everyday life'];
   S.topicLog = S.topicLog || {};
   const ints = shuffle(pool).sort((x, y) => (S.topicLog[x] || '') < (S.topicLog[y] || '') ? -1 : (S.topicLog[x] || '') > (S.topicLog[y] || '') ? 1 : 0);
-  ints.slice(0, 2).forEach((x) => { S.topicLog[x] = k + ':' + Date.now(); });
-  d.content = d.content || { stories: [null, null, null] };
-  if (!d.content.stories) d.content.stories = [null, null, null];
-  const jobs = [0, 1, 2].map((i) => {
+  ints.slice(0, 3).forEach((x) => { S.topicLog[x] = k + ':' + Date.now(); });
+  d.content = d.content || { stories: [null, null, null, null] };
+  if (!d.content.stories) d.content.stories = [null, null, null, null];
+  while (d.content.stories.length < 4) d.content.stories.push(null);
+  const jobs = [0, 1, 2, 3].map((i) => {
     if (d.content.stories[i]) return Promise.resolve();
-    return gemini(storyPrompt(i, formats[i], i < 2 ? ints[i % ints.length] : ''), { thinking: 'low' }).then((out) => {
+    return gemini(storyPrompt(i, formats[i], i > 0 ? ints[(i - 1) % ints.length] : ''), { thinking: 'low' }).then((out) => {
       const st = out.story || out;
       st.audience = Object.assign({ format: formats[i] }, st.audience || {});
       if (!FORMATS.includes(st.audience.format)) st.audience.format = formats[i];
@@ -250,6 +304,7 @@ let dailyLoading = false;
 let recorder = null, tick = null;
 function go(screen, extra = {}) {
   stopTick();
+  if (typeof hideSelTool === 'function') hideSelTool();
   if (recorder && recorder.active()) recorder.abort();
   ui = Object.assign({ screen }, extra);
   render();
@@ -290,11 +345,15 @@ function topbar(title, step, backTo, right = '') {
 }
 function navbar(on) {
   const b = (id, icon, label) => `<button class="${on === id ? 'on' : ''}" data-a="nav" data-to="${id}">${icon}<span>${label}</span></button>`;
-  return `<nav class="nav" aria-label="Main"><div class="nav-inner">${b('home', I.today, 'Today')}${b('stories', I.grid, 'Stories')}${b('words', I.book, 'Words')}${b('progress', I.bars, 'Progress')}</div></nav>`;
+  return `<nav class="nav" aria-label="Main"><div class="nav-inner">${b('home', I.today, 'Today')}${b('stories', I.grid, 'Stories')}${b('words', I.book, 'Notebook')}${b('progress', I.bars, 'Progress')}</div></nav>`;
 }
 function avatar(a, size) {
   const letter = (a.name || '?').trim()[0] || '?';
   return `<span class="avatar" style="width:${size}px;height:${size}px;background:var(--av);color:var(--avink);font-size:${Math.round(size * 0.42)}px" aria-hidden="true">${esc(letter.toUpperCase())}</span>`;
+}
+function instead(w) {
+  if (!w || !w.instead) return '';
+  return `<div class="upgrade"><span class="label" style="color:var(--accent)">Instead of</span><span class="was">${esc(w.instead)}</span><span>→ say “${esc(w.word)}”</span></div>`;
 }
 function errBox(msg, retry) { return `<div class="err">${esc(msg)}</div>${retry ? `<button class="btn ghost small" data-a="${retry}">Try again</button>` : ''}`; }
 function loading(text) { return `<div class="stack gap12"><p class="muted">${esc(text)}</p><div class="skeleton" style="height:28px"></div><div class="skeleton" style="height:120px"></div><div class="skeleton" style="height:70px"></div></div>`; }
@@ -364,11 +423,14 @@ const SCREENS = {
     }
     const w = c && c.wordOfDay;
     const wordBlock = w ? `<section class="card stack gap16" aria-label="Word of the day">
-      <span class="label">Word of the day</span>
-      <div class="stack gap4"><div class="row gap10"><span class="display" style="font-size:32px;font-weight:700;line-height:1.1">${esc(w.word)}</span>
-        <button class="speak" data-a="say" data-v="${esc(w.word)}" aria-label="Hear pronunciation">${I.speaker}</button></div>
+      <div class="row between"><span class="label">Word of the day</span>
+        <button class="toggle row gap6" data-a="newWord" ${ui.wordBusy ? 'disabled' : ''} aria-label="Get a different word">${I.refresh}${ui.wordBusy ? 'Finding one…' : 'New word'}</button></div>
+      <div class="stack gap4"><div class="row gap10" style="align-items:flex-start"><span class="display" style="font-size:32px;font-weight:700;line-height:1.1;flex:1;min-width:0">${esc(w.word)}</span>
+        <span class="row gap8" style="padding-top:2px"><button class="speak" style="width:40px;height:40px" data-a="say" data-v="${esc(w.word)}" aria-label="Hear pronunciation">${I.speaker}</button>
+        <button class="speak" style="width:40px;height:40px" data-a="saveWotd" aria-pressed="${S.words.some((x) => x.word.toLowerCase() === w.word.toLowerCase())}" aria-label="${S.words.some((x) => x.word.toLowerCase() === w.word.toLowerCase()) ? 'Saved to Notebook' : 'Save word'}">${I.bookmark(S.words.some((x) => x.word.toLowerCase() === w.word.toLowerCase()))}</button></span></div>
         <span class="muted" style="font-size:13px">${esc(w.say)} · ${esc(w.pos)}</span></div>
       <div class="stack gap10"><p style="font-size:17px;line-height:1.45">${esc(w.meaning)}</p><p class="example">“${esc(w.example)}”</p></div>
+      ${instead(w)}
       <div class="row between gap8" style="padding-top:14px;border-top:1px solid var(--line)"><span class="row gap8">${I.target}<span style="font-size:13px;color:var(--accent)">Use it once when you retell today's story</span></span>
         <button class="toggle" data-a="knowWord" data-v="${esc(w.word)}">${S.known.includes(w.word.toLowerCase()) ? 'Noted' : 'I know this'}</button></div></section>` : '';
     const past = Object.keys(S.days).filter((k) => k < today() && S.days[k].content && (S.days[k].content.stories || [])[S.days[k].doneIdx ?? S.days[k].storyIdx ?? 0]).sort().reverse().slice(0, 4);
@@ -418,15 +480,18 @@ const SCREENS = {
         <div class="stack gap4"><div class="row gap10"><span class="display" style="font-size:30px;font-weight:700;line-height:1.1">${esc(ui.sheet.word)}</span><button class="speak" data-a="say" data-v="${esc(ui.sheet.word)}" aria-label="Hear pronunciation">${I.speaker}</button></div>
         <span class="muted" style="font-size:13px">${esc(ui.sheet.say)} · ${esc(ui.sheet.pos)}</span></div>
         <div class="stack gap10"><p style="font-size:17px;line-height:1.45">${esc(ui.sheet.meaning)}</p><p class="example">“${esc(ui.sheet.example)}”</p></div>
+        ${instead(ui.sheet)}
         <button class="toggle" style="align-self:flex-start" data-a="knowWord" data-v="${esc(ui.sheet.word)}">${S.known.includes(String(ui.sheet.word).toLowerCase()) ? 'Noted: you know this one' : 'I already know this word'}</button>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><button class="btn ghost small" data-a="saveWord">${S.words.some((w) => w.word.toLowerCase() === ui.sheet.word.toLowerCase()) ? 'Saved' : 'Save word'}</button><button class="btn primary small" data-a="closeSheet">Got it</button></div>`}
       </div></section>` : '';
     const isPast = !!ui.past;
-    return `<section class="screen">${topbar(isPast ? 'Earlier story' : 'Step 1 of 3 · Read', isPast ? -1 : 0, 'home', isPast ? '' : (s.minutes || 3) + ' min')}
+    const ref = currentRef();
+    const mark = `<button class="iconbtn" style="margin:0 -10px 0 0" data-a="toggleSave" aria-pressed="${isSaved(ref)}" aria-label="${isSaved(ref) ? 'Remove from saved' : 'Save this story'}">${I.bookmark(isSaved(ref))}</button>`;
+    return `<section class="screen">${topbar(isPast ? (ui.extra ? 'Extra reading' : 'Earlier story') : 'Step 1 of 3 · Read', isPast ? -1 : 0, isPast ? (ui.from || 'home') : 'home', mark)}
       <div class="content has-foot gap22" style="padding:24px 24px 140px">
         <div class="stack gap12"><div class="row gap10"><span class="pill" style="background:var(--story-bg)">${esc(s.label)}</span><span class="muted" style="font-size:12px">${esc(s.topic)}</span></div>
           <h1 class="display" style="font-size:30px;font-weight:700;line-height:1.15">${esc(s.title)}</h1>
-          <p class="muted" style="font-size:13px">Tap any word to see what it means. Underlined ones are worth learning.</p></div>
+          <p class="muted" style="font-size:13px">Tap a word for its meaning. Select any text to save it to your notes.</p></div>
         <div class="reading">${(s.paragraphs || []).map(para).join('')}</div>
       </div>
       ${isPast ? '' : `<div class="foot"><div class="foot-inner"><button class="btn primary" data-a="nav" data-to="retell">Done reading. Retell it ${I.arrow()}</button><span class="muted" style="font-size:12px">Next: tell this story in your own words · 7 min</span></div></div>`}
@@ -588,15 +653,40 @@ const SCREENS = {
 
   // ----- tabs -----
   stories() {
-    const ks = Object.keys(S.days).filter((k) => k <= today() && S.days[k].content && (S.days[k].content.stories || []).some(Boolean)).sort().reverse();
-    return `<section class="screen"><div class="content has-dock gap16"><h1 class="display" style="font-size:28px;font-weight:700">Stories</h1>
-      ${ks.length ? ks.map((k) => S.days[k].content.stories.map((s, i) => !s ? '' : `<button class="list-item" data-a="openPast" data-k="${k}" data-i="${i}"><span class="stack gap4"><span class="muted" style="font-size:12px">${esc(k)} · ${esc(s.label)}</span><span style="font-size:15px;font-weight:600;line-height:1.35">${esc(s.title)}</span></span>${(((S.days[k].runs || {})[runKey(s)] || {}).feedback) ? I.check : ''}</button>`).join('')).join('') : '<p class="muted">Your stories will collect here.</p>'}
+    const tab = ui.tab === 'saved' ? 'saved' : 'foryou';
+    const d = day(), c = d.content || {};
+    const seg = (id, t) => `<button role="tab" aria-selected="${tab === id}" class="${tab === id ? 'on' : ''}" data-a="tab" data-v="${id}">${t}</button>`;
+    const row = (st, attrs, right) => `<button class="list-item" ${attrs}><span class="stack gap4" style="min-width:0"><span class="muted" style="font-size:12px">${esc(st.label === 'Extra reading' ? st.topic : st.label === 'Story of the day' ? 'Story of the day' : st.topic)} · ${esc(st.minutes || 3)} min</span><span style="font-size:15px;font-weight:600;line-height:1.35">${esc(st.title)}</span></span>${right}</button>`;
+    const mark = (ref, st) => (((S.days[ref.k] || {}).runs || {})[runKey(st)] || {}).feedback && !ref.x ? I.check : isSaved(ref) ? I.bookmark(true) : '';
+    let body;
+    if (tab === 'saved') {
+      body = S.saved.length ? S.saved.slice().reverse().map((x) => `<button class="list-item" data-a="openRef" data-id="${esc(x.id)}" data-from="stories"><span class="stack gap4" style="min-width:0"><span class="muted" style="font-size:12px">${esc(x.topic || '')} · saved ${esc(x.at)}</span><span style="font-size:15px;font-weight:600;line-height:1.35">${esc(x.title)}</span></span>${I.bookmark(true)}</button>`).join('')
+        : '<p class="muted" style="line-height:1.5">Tap the bookmark at the top of any story to keep it here.</p>';
+    } else {
+      const todays = (c.stories || []).map((st, i) => st ? row(st, `data-a="openPast" data-k="${today()}" data-i="${i}" data-from="stories"`, mark({ k: today(), i, x: false }, st)) : '').join('');
+      const extra = (d.extra || []).map((st, i) => row(st, `data-a="openPast" data-k="${today()}" data-i="${i}" data-x="1" data-from="stories"`, mark({ k: today(), i, x: true }, st))).join('');
+      body = `<section class="stack gap10"><span class="label">Today</span>${todays || '<p class="muted">Today\'s stories are on their way.</p>'}</section>
+        <section class="stack gap10"><span class="label">Extra reading</span>${extra}
+          <button class="dashed" data-a="moreStories" ${extraBusy ? 'disabled' : ''}>${extraBusy ? 'Writing 3 stories…' : I.plus + 'Write 3 more stories'}</button>
+          <span class="muted center" style="font-size:12px">Extra stories are for reading. Today's quest stays the same.</span></section>`;
+    }
+    return `<section class="screen"><div class="content has-dock gap20"><h1 class="display" style="font-size:28px;font-weight:700">Stories</h1>
+      <div class="seg" role="tablist" style="grid-template-columns:1fr 1fr">${seg('foryou', 'For you')}${seg('saved', 'Saved')}</div>${body}
     </div>${navbar('stories')}</section>`;
   },
   words() {
-    return `<section class="screen"><div class="content has-dock gap16"><h1 class="display" style="font-size:28px;font-weight:700">Your words</h1>
-      ${S.words.length ? S.words.slice().reverse().map((w) => `<div class="card stack gap6"><div class="row gap10"><span class="display" style="font-size:22px;font-weight:700">${esc(w.word)}</span><button class="speak" data-a="say" data-v="${esc(w.word)}" aria-label="Hear ${esc(w.word)}">${I.speaker}</button></div>
-        <span class="muted" style="font-size:12px">${esc(w.say || '')}${w.pos ? ' · ' + esc(w.pos) : ''}</span><p style="font-size:15px;line-height:1.45">${esc(w.meaning)}</p>${w.example ? `<p class="example">“${esc(w.example)}”</p>` : ''}</div>`).join('') : '<p class="muted" style="line-height:1.5">Tap any word while reading and choose “Save word”. Saved words come back here.</p>'}
+    const tab = ui.tab === 'notes' ? 'notes' : 'words';
+    const seg = (id, t) => `<button role="tab" aria-selected="${tab === id}" class="${tab === id ? 'on' : ''}" data-a="tab" data-v="${id}">${t}</button>`;
+    const words = S.words.length ? S.words.slice().reverse().map((w) => `<div class="card stack gap6"><div class="row gap10"><span class="display" style="font-size:22px;font-weight:700">${esc(w.word)}</span><button class="speak" data-a="say" data-v="${esc(w.word)}" aria-label="Hear ${esc(w.word)}">${I.speaker}</button></div>
+        <span class="muted" style="font-size:12px">${esc(w.say || '')}${w.pos ? ' · ' + esc(w.pos) : ''}</span><p style="font-size:15px;line-height:1.45">${esc(w.meaning)}</p>${w.example ? `<p class="example">“${esc(w.example)}”</p>` : ''}${instead(w)}</div>`).join('')
+      : '<p class="muted" style="line-height:1.5">Tap any word while reading and choose “Save word”. Saved words come back here.</p>';
+    const notes = S.notes.length ? `<span class="muted" style="font-size:13px">${S.notes.length} note${S.notes.length === 1 ? '' : 's'}. Lines you highlighted while reading.</span>` + S.notes.map((n, i) => ({ n, i })).reverse().map(({ n, i }) => `<article class="card stack gap12" style="padding:16px">
+        <p class="display" style="font-size:17px;font-weight:500;line-height:1.45">“${esc(n.text)}”</p>
+        <div class="row between gap10"><button class="btn link" style="width:auto;min-height:36px;padding:0;justify-content:flex-start;font-size:12px;color:var(--muted);overflow:hidden;white-space:nowrap;text-overflow:ellipsis;min-width:0" data-a="openRef" data-id="${esc(n.id)}" data-from="words">${esc(n.title)} · ${esc(n.at)}</button>
+          <span class="row gap6"><button class="speak" style="width:36px;height:36px;border-radius:10px;background:transparent;border:1px solid #2A2A30" data-a="say" data-v="${esc(n.text)}" aria-label="Read this note aloud">${I.speaker}</button><button class="speak" style="width:36px;height:36px;border-radius:10px;background:transparent;border:1px solid #2A2A30;color:#C9C5BC" data-a="delNote" data-i="${i}" aria-label="Delete note">${I.trash}</button></span></div></article>`).join('')
+      : '<p class="muted" style="line-height:1.5">Select any text while reading and tap “Save to notes”. Your notes collect here.</p>';
+    return `<section class="screen"><div class="content has-dock gap20"><h1 class="display" style="font-size:28px;font-weight:700">Notebook</h1>
+      <div class="seg" role="tablist" style="grid-template-columns:1fr 1fr">${seg('words', 'Words')}${seg('notes', 'Notes')}</div>${tab === 'words' ? words : notes}
     </div>${navbar('words')}</section>`;
   },
   progress() {
@@ -651,7 +741,7 @@ function startLabel(a) { return a.format === 'room' ? 'Step up to the mic' : a.f
 // ---------- after-render hooks ----------
 after.home = () => {
   const c = day().content;
-  if ((!c || !c.stories || c.stories.filter(Boolean).length < 3) && !ui.err && !dailyLoading) actions.loadDaily();
+  if ((!c || !c.stories || c.stories.filter(Boolean).length < 4) && !ui.err && !dailyLoading) actions.loadDaily();
   const el = document.getElementById('slides');
   if (el) {
     el.scrollLeft = (ui.slide || 0) * (el.clientWidth + 48);
@@ -716,10 +806,54 @@ const actions = {
     if (d.storyIdx !== i) { d.storyIdx = i; save(); }
     go('read', { past: null });
   },
-  openPast(ds) { go('read', { past: ds.k, pastIdx: ds.i }); },
+  openPast(ds) {
+    if (ds.k === today() && !ds.x) return actions.openStory({ i: ds.i });
+    go('read', { past: ds.k, pastIdx: ds.i, extra: !!ds.x, from: ds.from || 'home' });
+  },
+  openRef(ds) { const [k, x, i] = ds.id.split('|'); actions.openPast({ k, i, x: x === 'x' ? '1' : '', from: ds.from }); },
 
   // reading
-  async word(ds) { await lookUp(ds.v); },
+  async word(ds) { const sel = window.getSelection && String(window.getSelection()); if (sel && sel.trim()) return; await lookUp(ds.v); },
+  toggleSave() {
+    const ref = currentRef(), id = refId(ref), st = storyAt(ref);
+    const i = S.saved.findIndex((x) => x.id === id);
+    if (i >= 0) { S.saved.splice(i, 1); toast('Removed from saved'); }
+    else { S.saved.push({ id, title: st.title, topic: st.topic, at: today() }); toast('Saved. Find it in Stories → Saved'); }
+    save(); render();
+  },
+  saveNote() {
+    const text = selText.trim(); if (!text) return;
+    const ref = currentRef(), st = storyAt(ref);
+    S.notes.push({ text, title: st ? st.title : '', id: refId(ref), at: today() });
+    save(); hideSelTool(); try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
+    toast('Saved to Notebook → Notes');
+  },
+  saveWotd() {
+    const w = (day().content || {}).wordOfDay; if (!w) return;
+    const i = S.words.findIndex((x) => x.word.toLowerCase() === w.word.toLowerCase());
+    if (i >= 0) { S.words.splice(i, 1); toast('Removed from Notebook'); }
+    else { S.words.push({ word: w.word, say: w.say, pos: w.pos, meaning: w.meaning, example: w.example, instead: w.instead, added: today() }); toast('Saved to Notebook → Words'); }
+    save(); render();
+  },
+  sayNote() { if (selText.trim()) say(selText.trim()); },
+  delNote(ds) { S.notes.splice(Number(ds.i), 1); save(); render(); },
+  tab(ds) { ui.tab = ds.v; render(); },
+  async moreStories() {
+    if (extraBusy) return; extraBusy = true; render();
+    try { await makeExtra(); } catch (e) { toast(e.message); }
+    extraBusy = false; if (ui.screen === 'stories') render();
+  },
+  async newWord() {
+    const d = day(); if (!d.content || ui.wordBusy) return;
+    ui.wordBusy = true; render();
+    const L = LEVELS[S.level] || LEVELS[4];
+    try {
+      const w = await gemini(`Give ONE word or expression for a speaking-practice app. Level: ${L.words}. Never any of: ${avoidList().join(', ')}${d.content.wordOfDay ? ', ' + d.content.wordOfDay.word : ''}.
+Return ONLY JSON {"word":"","say":"pronunciation respelling like STIK-ing point","pos":"part of speech","meaning":"plain meaning, max 14 words","example":"one natural example sentence","instead":"the plain everyday phrase a learner would say instead"}`, { thinking: 'low', temperature: 1 });
+      if (w && w.word) { d.content.wordOfDay = w; S.usedWords.push(w.word.toLowerCase()); save(); }
+    } catch (e) { toast(e.message); }
+    ui.wordBusy = false; if (ui.screen === 'home') render();
+  },
   keyword(ds) {
     const s = currentReadStory(); const w = s.words[Number(ds.n)];
     ui.sheet = Object.assign({}, w); render();
@@ -727,7 +861,7 @@ const actions = {
   closeSheet() { ui.sheet = null; render(); },
   saveWord() {
     const w = ui.sheet; if (!w || !w.word) return;
-    if (!S.words.some((x) => x.word.toLowerCase() === w.word.toLowerCase())) { S.words.push({ word: w.word, say: w.say, pos: w.pos, meaning: w.meaning, example: w.example, added: today() }); save(); toast('Saved to your words'); }
+    if (!S.words.some((x) => x.word.toLowerCase() === w.word.toLowerCase())) { S.words.push({ word: w.word, say: w.say, pos: w.pos, meaning: w.meaning, example: w.example, instead: w.instead, added: today() }); save(); toast('Saved to your words'); }
     render();
   },
 
@@ -855,10 +989,17 @@ Return ONLY JSON:
   }
 };
 
-function currentReadStory() {
-  if (ui.past) { const p = S.days[ui.past]; return p.content.stories[ui.pastIdx !== undefined && ui.pastIdx !== null ? Number(ui.pastIdx) : (p.storyIdx || 0)]; }
-  return story();
+function currentRef() {
+  if (ui.past) { const p = S.days[ui.past] || {}; return { k: ui.past, i: ui.pastIdx !== undefined && ui.pastIdx !== null ? Number(ui.pastIdx) : (p.doneIdx ?? p.storyIdx ?? 0), x: !!ui.extra }; }
+  return { k: today(), i: day().storyIdx ?? 0, x: false };
 }
+function storyAt(ref) {
+  const d = S.days[ref.k]; if (!d) return null;
+  return ref.x ? (d.extra || [])[ref.i] : ((d.content || {}).stories || [])[ref.i];
+}
+const refId = (r) => r.k + '|' + (r.x ? 'x' : 'd') + '|' + r.i;
+function currentReadStory() { return storyAt(currentRef()); }
+function isSaved(ref) { return S.saved.some((x) => x.id === refId(ref)); }
 async function lookUp(word) {
   const s = currentReadStory();
   const known = (s.words || []).find((w) => w.word.toLowerCase() === word.toLowerCase()) || S.words.find((w) => w.word.toLowerCase() === word.toLowerCase());
@@ -885,6 +1026,34 @@ function ensureFeedback() {
   if (!pending[k]) pending[k] = actions._feedback().catch((e) => { delete pending[k]; throw e; });
   return pending[k];
 }
+
+// ---------- floating toolbar for selected text ----------
+let selText = '';
+const selTool = document.createElement('div');
+selTool.id = 'seltool'; selTool.setAttribute('role', 'toolbar'); selTool.setAttribute('aria-label', 'Selected text'); selTool.hidden = true;
+selTool.innerHTML = `<button data-a="saveNote">${I.note('#F4F1EA')}Save to notes</button><button data-a="sayNote" class="plain">${I.speaker.replace('#F4F1EA', '#121212')}Read aloud</button>`;
+document.body.appendChild(selTool);
+selTool.addEventListener('pointerdown', (e) => e.preventDefault()); // keep the selection while tapping the toolbar
+selTool.addEventListener('mousedown', (e) => e.preventDefault());
+function hideSelTool() { selTool.hidden = true; selText = ''; }
+document.addEventListener('selectionchange', () => {
+  if (ui.screen !== 'read') return hideSelTool();
+  const sel = window.getSelection();
+  const reading = document.querySelector('.reading');
+  if (!sel || sel.isCollapsed || !reading || !reading.contains(sel.anchorNode) || String(sel).trim().length < 3) return hideSelTool();
+  selText = String(sel).replace(/\s+/g, ' ');
+  const r = sel.getRangeAt(0).getBoundingClientRect();
+  selTool.hidden = false;
+  const w = selTool.offsetWidth, h = selTool.offsetHeight;
+  // on phones Chrome puts its own Copy/Share menu above the selection, so ours goes below
+  const touch = window.matchMedia('(pointer: coarse)').matches;
+  let top = touch ? r.bottom + 14 : r.top - h - 12;
+  if (!touch && top < 70) top = r.bottom + 12;
+  top = Math.min(top, window.innerHeight - h - 140);
+  const left = Math.max(12, Math.min(r.left, window.innerWidth - w - 12));
+  selTool.style.top = top + 'px'; selTool.style.left = left + 'px';
+});
+window.addEventListener('scroll', () => { if (!selTool.hidden) document.dispatchEvent(new Event('selectionchange')); }, { passive: true });
 
 // ---------- events ----------
 document.addEventListener('click', (e) => {
