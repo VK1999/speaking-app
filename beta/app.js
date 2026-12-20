@@ -396,8 +396,9 @@ const SCREENS = {
     const wordBlock = w ? `<section class="card stack gap16" aria-label="Word of the day">
       <div class="row between"><span class="label">Word of the day</span>
         <button class="toggle row gap6" data-a="newWord" ${ui.wordBusy ? 'disabled' : ''} aria-label="Get a different word">${I.refresh}${ui.wordBusy ? 'Finding one…' : 'New word'}</button></div>
-      <div class="stack gap4"><div class="row gap10"><span class="display" style="font-size:32px;font-weight:700;line-height:1.1">${esc(w.word)}</span>
-        <button class="speak" data-a="say" data-v="${esc(w.word)}" aria-label="Hear pronunciation">${I.speaker}</button></div>
+      <div class="stack gap4"><div class="row gap10" style="align-items:flex-start"><span class="display" style="font-size:32px;font-weight:700;line-height:1.1;flex:1;min-width:0">${esc(w.word)}</span>
+        <span class="row gap8" style="padding-top:2px"><button class="speak" style="width:40px;height:40px" data-a="say" data-v="${esc(w.word)}" aria-label="Hear pronunciation">${I.speaker}</button>
+        <button class="speak" style="width:40px;height:40px" data-a="saveWotd" aria-pressed="${S.words.some((x) => x.word.toLowerCase() === w.word.toLowerCase())}" aria-label="${S.words.some((x) => x.word.toLowerCase() === w.word.toLowerCase()) ? 'Saved to Notebook' : 'Save word'}">${I.bookmark(S.words.some((x) => x.word.toLowerCase() === w.word.toLowerCase()))}</button></span></div>
         <span class="muted" style="font-size:13px">${esc(w.say)} · ${esc(w.pos)}</span></div>
       <div class="stack gap10"><p style="font-size:17px;line-height:1.45">${esc(w.meaning)}</p><p class="example">“${esc(w.example)}”</p></div>
       ${instead(w)}
@@ -798,6 +799,13 @@ const actions = {
     save(); hideSelTool(); try { window.getSelection().removeAllRanges(); } catch (e) { /* ignore */ }
     toast('Saved to Notebook → Notes');
   },
+  saveWotd() {
+    const w = (day().content || {}).wordOfDay; if (!w) return;
+    const i = S.words.findIndex((x) => x.word.toLowerCase() === w.word.toLowerCase());
+    if (i >= 0) { S.words.splice(i, 1); toast('Removed from Notebook'); }
+    else { S.words.push({ word: w.word, say: w.say, pos: w.pos, meaning: w.meaning, example: w.example, instead: w.instead, added: today() }); toast('Saved to Notebook → Words'); }
+    save(); render();
+  },
   sayNote() { if (selText.trim()) say(selText.trim()); },
   delNote(ds) { S.notes.splice(Number(ds.i), 1); save(); render(); },
   tab(ds) { ui.tab = ds.v; render(); },
@@ -824,7 +832,7 @@ Return ONLY JSON {"word":"","say":"pronunciation respelling like STIK-ing point"
   closeSheet() { ui.sheet = null; render(); },
   saveWord() {
     const w = ui.sheet; if (!w || !w.word) return;
-    if (!S.words.some((x) => x.word.toLowerCase() === w.word.toLowerCase())) { S.words.push({ word: w.word, say: w.say, pos: w.pos, meaning: w.meaning, example: w.example, added: today() }); save(); toast('Saved to your words'); }
+    if (!S.words.some((x) => x.word.toLowerCase() === w.word.toLowerCase())) { S.words.push({ word: w.word, say: w.say, pos: w.pos, meaning: w.meaning, example: w.example, instead: w.instead, added: today() }); save(); toast('Saved to your words'); }
     render();
   },
 
