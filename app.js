@@ -11,10 +11,11 @@ const DEFAULT_MODELS = MODELS.main;
 const LEVELS = {
   1: { name: 'Everyday', read: 'B1: clear everyday English, short sentences, 170-210 words', words: 'useful everyday words and phrases a B1-B2 speaker may not use yet', keys: 5 },
   2: { name: 'Confident', read: 'B2: natural, varied sentences, 200-240 words', words: 'B2-C1 words and phrases for conversation and discussion', keys: 5 },
-  3: { name: 'Advanced', read: 'C1: rich, natural, slightly literary English with varied sentence structure and one or two idioms, 230-280 words, an idea with some nuance', words: 'C1 vocabulary that educated speakers actually use: a mix of conversational phrases (e.g. "by and large", "come across as", "for what it\'s worth") and words for discussions (e.g. "concede", "nuance", "pragmatic", "candid"). Never basic words like articulate, important, interesting', keys: 4 },
-  4: { name: 'Expert', read: 'C1-C2: sophisticated, essay-like but still spoken-friendly English, 260-320 words, an idea with a twist or a counter-argument', words: 'C2 vocabulary and idiomatic phrases for persuasive discussion and witty conversation (e.g. "moot point", "tacit", "a double-edged sword", "begs the question"). Never basic words', keys: 3 }
+  3: { name: 'Advanced', read: 'C1: rich, natural, slightly literary English with varied sentence structure and one or two idioms, 230-280 words, an idea with some nuance', words: 'natural expressions that fluent native speakers use in real conversation and smart discussion, but learners rarely produce: noun forms of phrasal verbs (e.g. "wind-down", "pushback", "follow-through", "trade-off"), vivid collocations and compound terms (e.g. "cue-reward loop", "low-hanging fruit", "diminishing returns", "a slow burn"), idioms (e.g. "by and large", "cut corners") and precise discussion words (e.g. "concede", "nuance", "candid"). Prefer expressions over single textbook words. Never basic words like articulate, important, interesting', keys: 4 },
+  4: { name: 'Expert', read: 'C1-C2: sophisticated, essay-like but still spoken-friendly English, 260-320 words, an idea with a twist or a counter-argument', words: 'advanced natural expressions for persuasive discussion and witty conversation: idioms, phrasal nouns, sharp collocations and precise words (e.g. "moot point", "tacit", "a double-edged sword", "move the goalposts", "path dependence"). Prefer expressions over single textbook words. Never basic words', keys: 3 }
 };
 const S = load();
+Object.values(S.days).forEach((d) => { ['retell', 'reaction', 'answer', 'feedback', 'redo', 'metrics', 'retryUsed'].forEach((f) => { delete d[f]; }); });
 function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY)) || {};
@@ -138,6 +139,9 @@ const AUDIENCE_SPEC = {
   room: 'a small live audience. name = "The host"; desc = the venue in a few words (e.g. "open mic at a café"); where = 2-3 words venue; who = audience size, e.g. "~30 people"; mood = one word; opener = the exact line the host says to introduce the learner to the room; mission = what to do with this crowd, starting with grabbing them in the first 10 seconds; highlight = the key 3-6 word part of the mission, copied exactly from it',
   situation: 'a real-life moment with someone the learner barely knows. name = their first name; desc = who they are WITHOUT their name (e.g. "a friend of a friend"); where/who/mood = 1-3 words each; opener = the exact casual line they say that naturally invites this story; mission = how to share the story in THIS specific setting (fit the place, never mention a different place), keep it short, then ask them a question back; highlight = the key 3-6 word part of the mission, copied exactly from it'
 };
+function recentTitles() {
+  return Object.keys(S.days).sort().slice(-7).flatMap((k) => ((S.days[k].content || {}).stories || []).filter(Boolean).map((x) => x.title)).slice(-15);
+}
 function avoidList() {
   const all = S.usedWords.concat(S.known, S.words.map((w) => w.word)).map((w) => String(w).toLowerCase());
   return Array.from(new Set(all)).slice(-120);
@@ -147,7 +151,7 @@ function storyPrompt(i, format, interest) {
   const label = ['Story of the day', 'From your interests', 'Wildcard'][i];
   const avoid = avoidList();
   return `You write content for a daily speaking-practice app for an adult who wants to speak clearly and confidently in conversation and in discussions.
-Write ONE story. Label: "${label}". Topic: ${interest ? 'within "' + interest + '"' : 'any surprising everyday idea'}.
+Write ONE story. Label: "${label}". Topic: ${interest ? 'within "' + interest + '" (pick a fresh angle inside it)' : 'any surprising everyday idea from a field NOT among: ' + (S.interests.join(', ') || 'none')}.${recentTitles().length ? ' Do not repeat or closely resemble these recent stories: ' + recentTitles().join(' | ') + '.' : ''}
 Reading level: ${L.read}. Warm, spoken-friendly prose with one surprising idea that is easy to retell out loud. Exactly 5 paragraphs, no lists. Avoid specific statistics, dates, quotes or named studies unless you are certain they are true; explain ideas instead.
 "words": 4 items at this level: ${L.words}. Each must appear EXACTLY (same spelling and form) somewhere in the paragraphs, so weave them in naturally.${avoid.length ? ' Never use any of these as "words" (the learner already has them): ' + avoid.join(', ') + '.' : ''}
 "keywords": ${L.keys} short cue phrases (2-4 words) that follow the story in order.
@@ -166,7 +170,10 @@ function makeDay(k = today()) {
   const prevFormat = prev.format || (prev.content && prev.content.stories && prev.content.stories[0] && prev.content.stories[0].audience.format);
   let formats = shuffle(FORMATS);
   if (prevFormat && formats[0] === prevFormat) formats = [formats[1], formats[0], formats[2]];
-  const ints = shuffle(S.interests.length ? S.interests : ['psychology', 'technology', 'everyday life']);
+  const pool = S.interests.length ? S.interests : ['psychology', 'technology', 'everyday life'];
+  S.topicLog = S.topicLog || {};
+  const ints = shuffle(pool).sort((x, y) => (S.topicLog[x] || '') < (S.topicLog[y] || '') ? -1 : (S.topicLog[x] || '') > (S.topicLog[y] || '') ? 1 : 0);
+  ints.slice(0, 2).forEach((x) => { S.topicLog[x] = k + ':' + Date.now(); });
   d.content = d.content || { stories: [null, null, null] };
   if (!d.content.stories) d.content.stories = [null, null, null];
   const jobs = [0, 1, 2].map((i) => {
@@ -254,6 +261,9 @@ function startTick() {
   tick = setInterval(() => { const el = document.getElementById('clock'); if (el && recorder) el.textContent = clockStr(recorder.elapsed()); }, 250);
 }
 function story() { const c = day().content; return c ? c.stories[day().storyIdx ?? 0] : null; }
+// progress is kept per story, so practising one story never mixes with another
+function runKey(st) { return st ? String(st.title || '') : ''; }
+function run(st = story(), d = day()) { d.runs = d.runs || {}; const k = runKey(st); return (d.runs[k] = d.runs[k] || {}); }
 
 // ---------- render ----------
 function render() {
@@ -263,6 +273,12 @@ function render() {
   after[ui.screen] && after[ui.screen]();
 }
 const after = {};
+function questLine(st) {
+  const d = day(), r = ((d.runs || {})[runKey(st)]) || {};
+  if (r.feedback) return { t: 'You practised this one ✓', sub: 'Read it again any time' };
+  if (d.complete) return { t: "Today's quest is done ✓", sub: 'Bonus practice: read → retell → feedback' };
+  return { t: "Today's quest starts here", sub: 'Read → Retell → Feedback · 15 min' };
+}
 
 function topbar(title, step, backTo, right = '') {
   const steps = [0, 1, 2].map((i) => `<span class="${i < step ? 'done' : i === step ? 'now' : ''}"></span>`).join('');
@@ -342,8 +358,8 @@ const SCREENS = {
             <div class="row gap10" style="padding-right:56px"><span class="pill">${esc(s.label)}</span><span style="font-size:12px;color:#D9C3A6">${esc(s.topic)} · ${esc(s.minutes || 3)} min</span></div>
             <h1>${esc(s.title)}</h1><p>${esc(s.teaser)}</p></div>`).join('')}</div>
         <button class="questrow" data-a="openStory" data-i="current" data-map="${shown.map((x) => x.j).join(',')}">
-          <span class="stack gap4"><span style="font-size:13px;font-weight:600">${d.complete ? "Today's quest is done ✓" : "Today's quest starts here"}</span>
-          <span style="font-size:12px;color:#D9C3A6">${d.complete ? 'Read it again any time' : 'Read → Retell → Feedback · 15 min'}</span></span>
+          <span class="stack gap4"><span style="font-size:13px;font-weight:600" id="qtitle">${questLine(shown[i].s).t}</span>
+          <span style="font-size:12px;color:#D9C3A6" id="qsub">${questLine(shown[i].s).sub}</span></span>
           <span class="arrowdot">${I.arrow()}</span></button></div>`;
     }
     const w = c && c.wordOfDay;
@@ -355,10 +371,10 @@ const SCREENS = {
       <div class="stack gap10"><p style="font-size:17px;line-height:1.45">${esc(w.meaning)}</p><p class="example">“${esc(w.example)}”</p></div>
       <div class="row between gap8" style="padding-top:14px;border-top:1px solid var(--line)"><span class="row gap8">${I.target}<span style="font-size:13px;color:var(--accent)">Use it once when you retell today's story</span></span>
         <button class="toggle" data-a="knowWord" data-v="${esc(w.word)}">${S.known.includes(w.word.toLowerCase()) ? 'Noted' : 'I know this'}</button></div></section>` : '';
-    const past = Object.keys(S.days).filter((k) => k < today() && S.days[k].content && (S.days[k].content.stories || [])[S.days[k].storyIdx || 0]).sort().reverse().slice(0, 4);
+    const past = Object.keys(S.days).filter((k) => k < today() && S.days[k].content && (S.days[k].content.stories || [])[S.days[k].doneIdx ?? S.days[k].storyIdx ?? 0]).sort().reverse().slice(0, 4);
     const pastBlock = past.length ? `<section class="stack gap12"><div class="row between"><h2 class="display" style="font-size:19px;font-weight:600">Earlier stories</h2><button class="btn link" style="width:auto;min-height:32px" data-a="nav" data-to="stories">See all</button></div>
       <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px">${past.map((k, n) => {
-        const s = S.days[k].content.stories[S.days[k].storyIdx || 0];
+        const s = S.days[k].content.stories[S.days[k].doneIdx ?? S.days[k].storyIdx ?? 0];
         const bg = ['#F2C9A8', '#C9D8F2', '#D9EBC2', '#E7D3F0'][n % 4];
         return `<button data-a="openPast" data-k="${k}" style="border:none;border-radius:20px;padding:16px;min-height:150px;display:flex;flex-direction:column;justify-content:flex-end;gap:6px;background:${bg};text-align:left;color:#121212">
           <span style="font-size:11px;font-weight:600;letter-spacing:.05em;text-transform:uppercase;opacity:.75">${esc(s.topic)}</span>
@@ -451,7 +467,7 @@ const SCREENS = {
         <div class="foot"><div class="foot-inner"><button class="btn ghost" data-a="stopRec"><span style="width:14px;height:14px;border-radius:3px;background:var(--bad)"></span>I'm done</button></div></div></section>`;
     }
     // done
-    const r = d.retell;
+    const r = run().retell;
     const empty = !r || !r.text;
     return `<section class="screen">${topbar('Step 2 of 3 · Retell', 1, 'retell', '')}
       <div class="content has-foot gap20">
@@ -463,7 +479,7 @@ const SCREENS = {
       <div class="foot"><div class="foot-inner">
         ${empty ? `<button class="btn primary" data-a="retryRec" data-free="1">Try again</button>`
         : `<button class="btn primary" data-a="nav" data-to="reply">${a.format === 'room' ? 'See how the room took it' : 'See how ' + esc(a.name) + ' reacts'} ${I.arrow()}</button>
-           ${d.retryUsed ? '<span class="muted" style="font-size:12px">Retry used for today</span>' : '<button class="btn link" data-a="retryRec">Try once more (1 retry today)</button>'}`}
+           ${run().retryUsed ? '<span class="muted" style="font-size:12px">Retry used for today</span>' : '<button class="btn link" data-a="retryRec">Try once more (1 retry today)</button>'}`}
       </div></div></section>`;
   },
 
@@ -481,14 +497,14 @@ const SCREENS = {
           <span class="clock" id="clock">0:00</span><span class="muted">About 20 seconds. No preparing.</span></div>
         <div class="foot"><div class="foot-inner"><button class="btn ghost" data-a="stopAnswer"><span style="width:14px;height:14px;border-radius:3px;background:var(--bad)"></span>I'm done</button></div></div></section>`;
     } else {
-      const rx = d.reaction;
+      const rx = run().reaction;
       const qs = rx.questions || [];
-      const answered = d.answer && d.answer.text;
+      const answered = run().answer && run().answer.text;
       body = `<div class="aud ${a.format}" style="padding:0;background:none;border:none">
         ${a.format === 'room' ? `<div class="stack gap8"><span class="label">How the room took it</span><p style="font-size:17px;line-height:1.5">${esc(rx.reaction)}</p></div>`
         : `<div class="row gap10" style="align-items:flex-start">${avatar(a, 40)}<div class="stack gap6"><span style="font-size:13px;font-weight:600;color:var(--sub)">${esc(a.name)}</span>
            <p class="bubble" style="background:var(--deep);border:1px solid var(--av)">${esc(rx.reaction)}</p></div></div>`}</div>
-        ${answered ? `<div class="stack gap8"><span class="label">Your answer</span><p class="bubble me">${esc(d.answer.text)}</p></div>`
+        ${answered ? `<div class="stack gap8"><span class="label">Your answer</span><p class="bubble me">${esc(run().answer.text)}</p></div>`
         : `<section class="stack gap10"><span class="label">${a.format === 'room' ? qs.length + ' hands up · pick one to answer' : 'Quick reply · about 20 seconds'}</span>
           ${qs.map((q, i) => `<button class="option" data-a="answerQ" data-i="${i}" style="flex-direction:row;align-items:center;gap:12px">
             <span style="flex-grow:1;font-size:15px;line-height:1.45">${esc(q.text || q)}</span>${I.mic('#FFB84D', 20)}</button>`).join('')}
@@ -496,13 +512,13 @@ const SCREENS = {
     }
     return `<section class="screen">${topbar('Step 2 of 3 · Retell', 1, 'retell', '')}
       <div class="content has-foot gap20">${body}</div>
-      <div class="foot"><div class="foot-inner"><button class="btn ${d.answer && d.answer.text ? 'primary' : 'link'}" data-a="nav" data-to="feedback">${d.answer && d.answer.text ? 'Get feedback ' + I.arrow() : 'Skip to feedback'}</button></div></div></section>`;
+      <div class="foot"><div class="foot-inner"><button class="btn ${run().answer && run().answer.text ? 'primary' : 'link'}" data-a="nav" data-to="feedback">${run().answer && run().answer.text ? 'Get feedback ' + I.arrow() : 'Skip to feedback'}</button></div></div></section>`;
   },
 
   // ----- feedback -----
   feedback() {
     const d = day();
-    const phase = ui.phase || (d.feedback ? 'show' : 'load');
+    const phase = ui.phase || (run().feedback ? 'show' : 'load');
     let body;
     if (phase === 'load') body = loading('Listening back to what you said…');
     else if (phase === 'err') body = errBox(ui.err, 'loadFeedback');
@@ -510,11 +526,11 @@ const SCREENS = {
       return `<section class="screen">${topbar('Step 3 of 3 · Feedback', 2, 'feedback', '')}
         <div class="content gap20" style="align-items:center;justify-content:center;padding-bottom:140px">
           <span class="label" style="color:var(--accent)">Just the opening</span>
-          <p class="center" style="font-size:17px;line-height:1.5;max-width:320px">Try something like: “${esc(d.feedback.fix.try)}”</p>
+          <p class="center" style="font-size:17px;line-height:1.5;max-width:320px">Try something like: “${esc(run().feedback.fix.try)}”</p>
           <span class="clock" id="clock">0:00</span><span class="muted">About 15 seconds</span></div>
         <div class="foot"><div class="foot-inner"><button class="btn ghost" data-a="stopRedo"><span style="width:14px;height:14px;border-radius:3px;background:var(--bad)"></span>Done</button></div></div></section>`;
     } else {
-      const f = d.feedback, m = d.metrics || {};
+      const f = run().feedback, m = run().metrics || {};
       const open = ui.open === undefined ? 'grammar' : ui.open;
       const grammar = (f.grammar || []).slice(0, 2);
       body = `<h1 class="display" style="font-size:28px;font-weight:700">How it went</h1>
@@ -524,7 +540,7 @@ const SCREENS = {
           <div class="stack gap6"><span class="display" style="font-size:20px;font-weight:700;line-height:1.25">${esc(f.fix.title)}</span><p style="font-size:14px;line-height:1.5;color:#C9C5BC">${esc(f.fix.why)}</p></div>
           ${f.fix.said ? `<div class="said"><span class="label">You said</span><span>“${esc(f.fix.said)}”</span></div>` : ''}
           <div class="try"><span class="label" style="color:var(--accent)">Try</span><span>“${esc(f.fix.try)}”</span></div>
-          ${d.redo ? `<div class="said" style="background:#141C0C"><span class="label" style="color:var(--good)">Your second go</span><span style="color:var(--text)">“${esc(d.redo.text)}”</span><span style="font-size:13px;color:#C9C5BC;margin-top:4px">${esc(d.redo.comment || '')}</span></div>`
+          ${run().redo ? `<div class="said" style="background:#141C0C"><span class="label" style="color:var(--good)">Your second go</span><span style="color:var(--text)">“${esc(run().redo.text)}”</span><span style="font-size:13px;color:#C9C5BC;margin-top:4px">${esc(run().redo.comment || '')}</span></div>`
           : `<button class="btn primary small" data-a="startRedo" ${SR ? '' : 'disabled'}>${I.mic('#1A1305', 18)} Say just that part again · 15 sec</button>`}
         </section>
         <section class="acc"><button data-a="acc" data-v="grammar" aria-expanded="${open === 'grammar'}"><span class="stack gap4"><span style="font-size:15px;font-weight:600">Grammar fixes</span><span class="muted" style="font-size:12px">${grammar.length ? grammar.length + ' small ' + (grammar.length > 1 ? 'ones' : 'one') + '. Read now, don\'t think about them while speaking' : 'Nothing worth fixing today'}</span></span>${I.chev(open === 'grammar')}</button>
@@ -557,7 +573,7 @@ const SCREENS = {
   // ----- next-day check-in -----
   checkin() {
     const yk = dkey(addDays(new Date(), -1)), y = S.days[yk] || {};
-    const ys = y.content ? y.content.stories[y.storyIdx || 0] : null;
+    const ys = y.content ? y.content.stories[y.doneIdx ?? y.storyIdx ?? 0] : null;
     const c = ui.c || {};
     const opt = (v, t, sub) => `<button class="option ${c.did === v ? 'on' : ''}" data-a="ci" data-k="did" data-v="${v}"><span style="font-size:15px;font-weight:600">${t}</span><span class="muted" style="font-size:13px">${sub}</span></button>`;
     const feel = (v) => `<button class="choice ${c.feel === v ? 'on' : ''}" data-a="ci" data-k="feel" data-v="${esc(v)}">${esc(v)}</button>`;
@@ -574,7 +590,7 @@ const SCREENS = {
   stories() {
     const ks = Object.keys(S.days).filter((k) => k <= today() && S.days[k].content && (S.days[k].content.stories || []).some(Boolean)).sort().reverse();
     return `<section class="screen"><div class="content has-dock gap16"><h1 class="display" style="font-size:28px;font-weight:700">Stories</h1>
-      ${ks.length ? ks.map((k) => S.days[k].content.stories.map((s, i) => !s ? '' : `<button class="list-item" data-a="openPast" data-k="${k}" data-i="${i}"><span class="stack gap4"><span class="muted" style="font-size:12px">${esc(k)} · ${esc(s.label)}</span><span style="font-size:15px;font-weight:600;line-height:1.35">${esc(s.title)}</span></span>${S.days[k].complete && (S.days[k].storyIdx || 0) === i ? I.check : ''}</button>`).join('')).join('') : '<p class="muted">Your stories will collect here.</p>'}
+      ${ks.length ? ks.map((k) => S.days[k].content.stories.map((s, i) => !s ? '' : `<button class="list-item" data-a="openPast" data-k="${k}" data-i="${i}"><span class="stack gap4"><span class="muted" style="font-size:12px">${esc(k)} · ${esc(s.label)}</span><span style="font-size:15px;font-weight:600;line-height:1.35">${esc(s.title)}</span></span>${(((S.days[k].runs || {})[runKey(s)] || {}).feedback) ? I.check : ''}</button>`).join('')).join('') : '<p class="muted">Your stories will collect here.</p>'}
     </div>${navbar('stories')}</section>`;
   },
   words() {
@@ -644,20 +660,23 @@ after.home = () => {
       if (i !== (ui.slide || 0)) {
         ui.slide = i;
         el.parentElement.querySelectorAll('.dots i').forEach((d, j) => d.classList.toggle('on', j === i));
+        const map = (el.parentElement.querySelector('.questrow').dataset.map || '').split(',');
+        const st = day().content.stories[Number(map[i])];
+        if (st) { const q = questLine(st); document.getElementById('qtitle').textContent = q.t; document.getElementById('qsub').textContent = q.sub; }
       }
     }, { passive: true });
   }
 };
 after.reply = () => { if ((ui.phase || 'load') === 'load') actions.loadReply(); };
-after.feedback = () => { if (!day().feedback && (ui.phase || 'load') === 'load') actions.loadFeedback(); };
+after.feedback = () => { if (!run().feedback && (ui.phase || 'load') === 'load') actions.loadFeedback(); };
 
 // ---------- actions ----------
 const actions = {
   nav(ds) {
     const to = ds.to;
-    if (to === 'retell') { const r = day().retell; return go('retell', { phase: r && r.text ? 'done' : 'ready', hideKeys: ui.hideKeys }); }
-    if (to === 'reply') { const d = day(); return go('reply', { phase: d.reaction ? 'show' : 'load' }); }
-    if (to === 'feedback') return go('feedback', { phase: day().feedback ? 'show' : 'load' });
+    if (to === 'retell') { const r = run().retell; return go('retell', { phase: r && r.text ? 'done' : 'ready', hideKeys: ui.hideKeys }); }
+    if (to === 'reply') { const d = day(); return go('reply', { phase: run().reaction ? 'show' : 'load' }); }
+    if (to === 'feedback') return go('feedback', { phase: run().feedback ? 'show' : 'load' });
     if (to === 'checkin') return go('checkin', { c: {} });
     if (to === 'onb1') return go('onb1', { picks: S.interests.slice() });
     go(to);
@@ -694,8 +713,7 @@ const actions = {
   openStory(ds) {
     const d = day();
     const i = ds.i === 'current' ? Number((ds.map || '0').split(',')[ui.slide || 0] || 0) : Number(ds.i);
-    if (!d.complete && d.storyIdx !== i) { d.storyIdx = i; d.retell = d.reaction = d.answer = d.feedback = d.redo = null; save(); }
-    else if (d.storyIdx === undefined) { d.storyIdx = i; save(); }
+    if (d.storyIdx !== i) { d.storyIdx = i; save(); }
     go('read', { past: null });
   },
   openPast(ds) { go('read', { past: ds.k, pastIdx: ds.i }); },
@@ -725,22 +743,22 @@ const actions = {
     stopTick();
     const r = await recorder.stop();
     const d = day();
-    d.retell = r; d.metrics = metrics(r); d.reaction = null; d.answer = null; d.feedback = null; d.redo = null;
+    run().retell = r; run().metrics = metrics(r); run().reaction = null; run().answer = null; run().feedback = null; run().redo = null;
     d.format = story().audience.format;
-    delete pending.reaction; delete pending.feedback;
+    delete pending[runKey(story()) + ':r']; delete pending[runKey(story()) + ':f'];
     save(); ui.phase = 'done'; render();
     if (r.text) ensureReaction().catch(() => {});
   },
   retryRec(ds) {
     const d = day();
-    if (!ds.free) { if (d.retryUsed) return; d.retryUsed = true; save(); }
+    if (!ds.free) { if (run().retryUsed) return; run().retryUsed = true; save(); }
     go('retell', { phase: 'ready', hideKeys: ui.hideKeys });
   },
 
   // reply
   async loadReply() {
     const d = day();
-    if (!d.retell || !d.retell.text) return go('retell', { phase: 'ready' });
+    if (!run().retell || !run().retell.text) return go('retell', { phase: 'ready' });
     try { await ensureReaction(); if (ui.screen === 'reply') { ui.phase = 'show'; render(); } }
     catch (e) { if (ui.screen === 'reply') { ui.phase = 'err'; ui.err = e.message; render(); } }
   },
@@ -748,13 +766,13 @@ const actions = {
     const d = day(), s = story(), a = s.audience;
     const who = a.format === 'room' ? `a crowd at ${a.desc || a.where} (${a.who}, mood: ${a.mood})` : `${a.name}, ${a.desc || ''} (where: ${a.where}, mood: ${a.mood}). Their opening line was: "${a.opener}"`;
     const prompt = `You are role-playing the audience in a speaking-practice app. Audience: ${who}. The speaker was asked: "${a.mission}". They retold a story titled "${s.title}".
-What the speaker actually said (from speech recognition, may contain misheard words): """${d.retell.text}"""
+What the speaker actually said (from speech recognition, may contain misheard words): """${run().retell.text}"""
 React in character to what they actually said, not to the original story. Be warm but honest: if it was very short or confusing, react naturally to that. Keep it to one or two spoken sentences.
 Return ONLY JSON: {"reaction":"...","questions":[${a.format === 'room' ? '{"from":"a first name","text":"a short audience question"},{"from":"another first name","text":"a different short question"}' : '{"text":"one natural follow-up question that invites a 20-second answer"}'}]}`;
-    d.reaction = await gemini(prompt, { tier: 'lite', thinking: 'minimal' }); save();
+    run().reaction = await gemini(prompt, { tier: 'lite', thinking: 'minimal' }); save();
   },
   answerQ(ds) {
-    const q = day().reaction.questions[Number(ds.i)];
+    const q = run().reaction.questions[Number(ds.i)];
     ui.q = q.text || q; ui.phase = 'rec';
     recorder = makeRecorder(() => { stopTick(); toast('The microphone is blocked.'); ui.phase = 'show'; render(); });
     try { recorder.start(); } catch (e) { return toast('Could not start the microphone.'); }
@@ -763,7 +781,7 @@ Return ONLY JSON: {"reaction":"...","questions":[${a.format === 'room' ? '{"from
   async stopAnswer() {
     stopTick();
     const r = await recorder.stop();
-    const d = day(); d.answer = Object.assign({ question: ui.q }, r); d.feedback = null; delete pending.feedback; save();
+    const d = day(); run().answer = Object.assign({ question: ui.q }, r); run().feedback = null; delete pending[runKey(story()) + ':f']; save();
     ui.phase = 'show'; render();
     ensureFeedback().catch(() => {});
   },
@@ -771,27 +789,28 @@ Return ONLY JSON: {"reaction":"...","questions":[${a.format === 'room' ? '{"from
   // feedback
   async loadFeedback() {
     const d = day();
-    if (!d.retell || !d.retell.text) return go('retell', { phase: 'ready' });
+    if (!run().retell || !run().retell.text) return go('retell', { phase: 'ready' });
     try { await ensureFeedback(); if (ui.screen === 'feedback') { ui.phase = 'show'; render(); } }
     catch (e) { if (ui.screen === 'feedback') { ui.phase = 'err'; ui.err = e.message; render(); } }
   },
   async _feedback() {
-    const d = day(), s = story(), a = s.audience, m = d.metrics || {};
+    const d = day(), s = story(), a = s.audience, m = run().metrics || {};
     const w = d.content.wordOfDay;
     const prompt = `You are an experienced, honest speaking coach. Give feedback on one short spoken retelling. Principles: be specific and quote the speaker's own words; never more than ONE fix; grammar fixes only for real, clear errors (max 2, skip if none); do not comment on accent; treat pauses as normal planning, not failure; no generic praise.
 Context: the speaker read a story titled "${s.title}" and retold it to ${a.format === 'room' ? 'a room: ' + a.name : a.name} with this mission: "${a.mission}".
-Transcript of the retelling (browser speech recognition; it may mishear words and usually drops fillers like "um", so don't blame the speaker for odd words that look misheard): """${d.retell.text}"""
-${d.answer && d.answer.text ? `Then they were asked "${d.answer.question}" and answered: """${d.answer.text}"""` : ''}
+Transcript of the retelling (browser speech recognition; it may mishear words and usually drops fillers like "um", so don't blame the speaker for odd words that look misheard): """${run().retell.text}"""
+${run().answer && run().answer.text ? `Then they were asked "${run().answer.question}" and answered: """${run().answer.text}"""` : ''}
 Measured: ${m.secs}s speaking, ${m.wpm} words per minute, ${m.fillers} fillers detected, ${m.pauses} pauses over 3 seconds. The word of the day was "${w ? w.word : ''}".
 Return ONLY JSON:
 {"worked":"one specific thing that worked, max 18 words","didnt":"one specific thing that didn't work, max 16 words","fix":{"title":"the single highest-impact fix, max 6 words","why":"why it matters for the listener, max 25 words","said":"an exact short quote from the transcript where it showed up, max 14 words, or empty","try":"how they could have said that part instead, max 18 words"},"grammar":[{"said":"exact quote","better":"corrected version","why":"one short reason"}],"insights":[{"title":"max 7 words","text":"max 30 words, about HOW they spoke, using the measurements and the transcript"},{"title":"","text":""}],"usedWord":true}`;
     const fb = await gemini(prompt, { temperature: 0.5, thinking: 'low' });
     fb.fix = fb.fix || { title: 'Keep going', why: '', said: '', try: '' };
-    d.feedback = fb;
+    run(s, d).feedback = fb;
+    if (d.complete) S.sessions.push(Object.assign({ date: today(), format: a.format, level: S.level, bonus: true }, run(s, d).metrics || {}));
     if (!d.complete) {
-      d.complete = true;
-      S.sessions.push(Object.assign({ date: today(), format: a.format, level: S.level }, d.metrics || {}));
-      S.levelCount = (S.levelCount || 0) + 1;
+      d.complete = true; d.doneIdx = d.storyIdx ?? 0;
+      S.sessions.push(Object.assign({ date: today(), format: a.format, level: S.level }, run().metrics || {}));
+      S.levelCount = (S.levelCount || 0) + 1; // counts once per day
       if (S.levelCount >= 7 && S.level < 4) { S.level++; S.levelCount = 0; setTimeout(() => toast('Level up: ' + LEVELS[S.level].name + '. Stories and words get harder from tomorrow.'), 600); }
     }
     save();
@@ -807,12 +826,12 @@ Return ONLY JSON:
     stopTick();
     const r = await recorder.stop();
     const d = day();
-    d.redo = { text: r.text || '(nothing heard)', comment: '' }; save();
+    run().redo = { text: r.text || '(nothing heard)', comment: '' }; save();
     ui.phase = 'show'; render();
     if (!r.text) return;
     try {
-      const out = await gemini(`A speaking coach asked a learner to redo one part. The fix was: "${d.feedback.fix.title}" (${d.feedback.fix.why}). Suggested: "${d.feedback.fix.try}". The learner now said: """${r.text}""". Return ONLY JSON {"comment":"one honest, specific, encouraging sentence, max 22 words, on whether this version is better and why"}`, { temperature: 0.4, tier: 'lite', thinking: 'minimal' });
-      d.redo.comment = out.comment || ''; save(); if (ui.screen === 'feedback') render();
+      const out = await gemini(`A speaking coach asked a learner to redo one part. The fix was: "${run().feedback.fix.title}" (${run().feedback.fix.why}). Suggested: "${run().feedback.fix.try}". The learner now said: """${r.text}""". Return ONLY JSON {"comment":"one honest, specific, encouraging sentence, max 22 words, on whether this version is better and why"}`, { temperature: 0.4, tier: 'lite', thinking: 'minimal' });
+      run().redo.comment = out.comment || ''; save(); if (ui.screen === 'feedback') render();
     } catch (e) { /* the redo text is still shown */ }
   },
 
@@ -832,7 +851,7 @@ Return ONLY JSON:
   newStories() {
     const d = day();
     if (d.complete && !confirm('You already finished today\'s quest. Replace today\'s stories anyway?')) return;
-    delete d.content; delete d.storyIdx; d.retell = d.reaction = d.answer = d.feedback = d.redo = null; ui.err = ''; save(); go('home');
+    delete d.content; delete d.storyIdx; ui.err = ''; save(); go('home');
   }
 };
 
@@ -855,14 +874,16 @@ async function lookUp(word) {
 // ---------- background work: start AI calls early, share the result ----------
 const pending = {};
 function ensureReaction() {
-  const d = day(); if (d.reaction) return Promise.resolve(d.reaction);
-  if (!pending.reaction) pending.reaction = actions._reaction().catch((e) => { delete pending.reaction; throw e; });
-  return pending.reaction;
+  if (run().reaction) return Promise.resolve(run().reaction);
+  const k = runKey(story()) + ':r';
+  if (!pending[k]) pending[k] = actions._reaction().catch((e) => { delete pending[k]; throw e; });
+  return pending[k];
 }
 function ensureFeedback() {
-  const d = day(); if (d.feedback) return Promise.resolve(d.feedback);
-  if (!pending.feedback) pending.feedback = actions._feedback().catch((e) => { delete pending.feedback; throw e; });
-  return pending.feedback;
+  if (run().feedback) return Promise.resolve(run().feedback);
+  const k = runKey(story()) + ':f';
+  if (!pending[k]) pending[k] = actions._feedback().catch((e) => { delete pending[k]; throw e; });
+  return pending[k];
 }
 
 // ---------- events ----------
