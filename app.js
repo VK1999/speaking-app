@@ -17,7 +17,8 @@ const LEVELS = {
 };
 const S = load();
 if (!S.betaInit) { S.level = Math.max(S.level || 3, 4); S.betaInit = true; }
-S.saved = S.saved || []; S.notes = S.notes || [];
+S.saved = S.saved || []; S.notes = S.notes || []; S.spare = S.spare || [];
+Object.keys(S.days).forEach((k) => { const d = S.days[k]; if (k > dkey() && d.content && !d.storyIdx && !d.runs) { if ((d.content.stories || []).filter(Boolean).length === 4) S.spare.push(d.content); delete S.days[k]; } });
 mergeBeta();
 // One-time move of everything saved while testing the beta (saved stories, notes, words, practice history) into this app.
 function mergeBeta() {
@@ -191,12 +192,12 @@ function storyPrompt(i, format, interest, labelOverride) {
   return `You write content for a daily speaking-practice app for an adult who wants to speak clearly and confidently in conversation and in discussions.
 Write ONE story. Label: "${label}". Topic: ${interest ? 'within "' + interest + '" (pick a fresh angle inside it)' : 'the single most surprising, widely relevant idea you can think of today, from any field'}.${recentTitles().length ? ' Do not repeat or closely resemble these recent stories: ' + recentTitles().join(' | ') + '.' : ''}
 Reading level: ${L.read}. Warm, spoken-friendly prose with one surprising idea that is easy to retell out loud. Exactly 5 paragraphs, no lists. Avoid specific statistics, dates, quotes or named studies unless you are certain they are true; explain ideas instead.
-"words": 4 items at this level: ${L.words}. Each must appear EXACTLY (same spelling and form) somewhere in the paragraphs, so weave them in naturally.${avoid.length ? ' Never use any of these as "words" (the learner already has them): ' + avoid.join(', ') + '.' : ''}
+"words": 6 items: the HARDEST, least common words in the paragraphs, the ones an Indian learner with good everyday English is least likely to know or to use themselves (e.g. "contemporary", "concealed", "unadvertised", "pristine", "paradox"). Pick roughly one or two per paragraph, copied EXACTLY as written. Include a multi-word expression ONLY if its meaning cannot be guessed from its parts (e.g. "a sticking point", "cue-reward loop"). NEVER pick transparent phrases or easy words whose meaning is obvious, such as "work overtime", "on full display", "airtight", "important", "interesting". In "instead", give the plain everyday word or phrase it can replace.${avoid.length ? ' Never use any of these as "words" (the learner already has them): ' + avoid.join(', ') + '.' : ''}
 "keywords": ${L.keys} short cue phrases (2-4 words) that follow the story in order.
 "audience": ${AUDIENCE_SPEC[format]}.
 "mission": a small real-world task: share this idea with one real person today in under 30 seconds, with 2 short practical tips and an easier version.
 ${i === 0 ? '"wordOfDay": one more word or phrase at this level that is NOT among the story words and not in the never-use list.' : ''}
-Return ONLY JSON: {"story":{"label":"${label}","topic":"1-2 words","title":"hooky headline, max 10 words","teaser":"two short sentences that make someone want to read it","minutes":3,"paragraphs":["",""],"keywords":[""],"words":[{"word":"","say":"pronunciation respelling like kun-SEED","pos":"part of speech","meaning":"plain meaning, max 14 words","example":"one natural example sentence","instead":"the plain everyday phrase a learner would say instead (the thing this upgrades)"}],"audience":{"format":"${format}","name":"","desc":"","where":"","who":"","mood":"","opener":"","mission":"","highlight":""},"mission":{"text":"","tips":["",""],"easier":""}}${i === 0 ? ',"wordOfDay":{"word":"","say":"","pos":"","meaning":"","example":"","instead":""}' : ''}}`;
+Return ONLY JSON: {"story":{"label":"${label}","topic":"1-2 words","title":"hooky headline, max 10 words","teaser":"two short sentences that make someone want to read it","minutes":3,"paragraphs":["",""],"keywords":[""],"words":[{"word":"","say":"pronunciation respelling like kun-SEED","pos":"part of speech","meaning":"plain meaning, max 14 words","example":"one natural example sentence","instead":"the plain everyday word or phrase this can replace"}],"audience":{"format":"${format}","name":"","desc":"","where":"","who":"","mood":"","opener":"","mission":"","highlight":""},"mission":{"text":"","tips":["",""],"easier":""}}${i === 0 ? ',"wordOfDay":{"word":"","say":"","pos":"","meaning":"","example":"","instead":""}' : ''}}`;
 }
 const building = {};
 let extraBusy = false;
@@ -213,43 +214,66 @@ async function makeExtra() {
   const bad = rs.find((r) => r.status === 'rejected');
   if (bad && rs.every((r) => r.status === 'rejected')) throw bad.reason;
 }
-function makeDay(k = today()) {
-  if (building[k]) return building[k];
-  const d = (S.days[k] = S.days[k] || {});
-  if (d.content && d.content.stories && d.content.stories.filter(Boolean).length === 4) return Promise.resolve(d.content);
-  const prevK = dkey(addDays(new Date(k + 'T12:00:00'), -1));
-  const prev = S.days[prevK] || {};
-  const prevFormat = prev.format || (prev.content && prev.content.stories && prev.content.stories[0] && prev.content.stories[0].audience.format);
+// Writes the 4 stories (and word of the day) into holder.content. tag is a day key, or 'spare'.
+function fillSet(holder, tag, prevFormat) {
   let formats = shuffle(FORMATS);
   if (prevFormat && formats[0] === prevFormat) formats = [formats[1], formats[0], formats[2]];
   formats.push(FORMATS[Math.floor(Math.random() * 3)]);
   const pool = S.interests.length ? S.interests : ['psychology', 'technology', 'everyday life'];
   S.topicLog = S.topicLog || {};
   const ints = shuffle(pool).sort((x, y) => (S.topicLog[x] || '') < (S.topicLog[y] || '') ? -1 : (S.topicLog[x] || '') > (S.topicLog[y] || '') ? 1 : 0);
-  ints.slice(0, 3).forEach((x) => { S.topicLog[x] = k + ':' + Date.now(); });
-  d.content = d.content || { stories: [null, null, null, null] };
-  if (!d.content.stories) d.content.stories = [null, null, null, null];
-  while (d.content.stories.length < 4) d.content.stories.push(null);
+  ints.slice(0, 3).forEach((x) => { S.topicLog[x] = tag + ':' + Date.now(); });
+  holder.content = holder.content || { stories: [null, null, null, null] };
+  if (!holder.content.stories) holder.content.stories = [null, null, null, null];
+  while (holder.content.stories.length < 4) holder.content.stories.push(null);
+  const c = holder.content;
   const jobs = [0, 1, 2, 3].map((i) => {
-    if (d.content.stories[i]) return Promise.resolve();
+    if (c.stories[i]) return Promise.resolve();
     return gemini(storyPrompt(i, formats[i], i > 0 ? ints[(i - 1) % ints.length] : ''), { thinking: 'low' }).then((out) => {
       const st = out.story || out;
       st.audience = Object.assign({ format: formats[i] }, st.audience || {});
       if (!FORMATS.includes(st.audience.format)) st.audience.format = formats[i];
-      d.content.stories[i] = st;
-      if (out.wordOfDay && out.wordOfDay.word) { d.content.wordOfDay = out.wordOfDay; S.usedWords.push(out.wordOfDay.word.toLowerCase()); }
+      c.stories[i] = st;
+      if (out.wordOfDay && out.wordOfDay.word) { c.wordOfDay = out.wordOfDay; S.usedWords.push(out.wordOfDay.word.toLowerCase()); }
       (st.words || []).forEach((w) => w.word && S.usedWords.push(w.word.toLowerCase()));
       save();
-      if (k === today() && ui.screen === 'home') render();
+      if (tag === today() && ui.screen === 'home') render();
     });
   });
-  building[k] = Promise.allSettled(jobs).then((rs) => {
-    delete building[k];
+  return Promise.allSettled(jobs).then((rs) => {
     const failed = rs.find((r) => r.status === 'rejected');
-    if (!d.content.stories.some(Boolean)) { delete d.content; save(); throw failed ? failed.reason : new Error('No stories came back. Try again.'); }
-    return d.content;
+    if (!c.stories.some(Boolean)) throw failed ? failed.reason : new Error('No stories came back. Try again.');
+    return c;
+  });
+}
+function makeDay(k = today()) {
+  if (building[k]) return building[k];
+  const d = (S.days[k] = S.days[k] || {});
+  // a spare set written on an earlier visit makes today open instantly, even after skipped days
+  if (!d.content && (S.spare || []).length) { d.content = S.spare.shift(); save(); }
+  if (d.content && d.content.stories && d.content.stories.filter(Boolean).length === 4) { refillSpare(); return Promise.resolve(d.content); }
+  const prevK = dkey(addDays(new Date(k + 'T12:00:00'), -1));
+  const prev = S.days[prevK] || {};
+  const prevFormat = prev.format || (prev.content && prev.content.stories && prev.content.stories[0] && prev.content.stories[0].audience.format);
+  building[k] = fillSet(d, k, prevFormat).then((c) => { delete building[k]; refillSpare(); return c; }, (e) => {
+    delete building[k];
+    if (d.content && !d.content.stories.some(Boolean)) { delete d.content; save(); }
+    throw e;
   });
   return building[k];
+}
+// keeps one full set of stories ready for the next time the app opens
+let spareBusy = false;
+function refillSpare() {
+  S.spare = S.spare || [];
+  if (spareBusy || S.spare.length >= 1 || !S.apiKey) return;
+  spareBusy = true;
+  const holder = {};
+  const tdy = (S.days[today()] || {}).content;
+  const prevFormat = tdy && tdy.stories && tdy.stories[0] && tdy.stories[0].audience.format;
+  fillSet(holder, 'spare', prevFormat).then((c) => {
+    if (c.stories.filter(Boolean).length === 4 && c.wordOfDay) { S.spare.push(c); save(); }
+  }).catch(() => {}).finally(() => { spareBusy = false; });
 }
 
 // ---------- speech recognition ----------
@@ -742,6 +766,7 @@ function startLabel(a) { return a.format === 'room' ? 'Step up to the mic' : a.f
 after.home = () => {
   const c = day().content;
   if ((!c || !c.stories || c.stories.filter(Boolean).length < 4) && !ui.err && !dailyLoading) actions.loadDaily();
+  else if (c && c.stories && c.stories.filter(Boolean).length === 4) refillSpare();
   const el = document.getElementById('slides');
   if (el) {
     el.scrollLeft = (ui.slide || 0) * (el.clientWidth + 48);
@@ -948,7 +973,7 @@ Return ONLY JSON:
       if (S.levelCount >= 7 && S.level < 4) { S.level++; S.levelCount = 0; setTimeout(() => toast('Level up: ' + LEVELS[S.level].name + '. Stories and words get harder from tomorrow.'), 600); }
     }
     save();
-    makeDay(dkey(addDays(new Date(), 1))).catch(() => {}); // write tomorrow's stories now, so tomorrow opens instantly
+    refillSpare(); // make sure the next visit opens instantly
   },
   acc(ds) { const cur = ui.open === undefined ? 'grammar' : ui.open; ui.open = cur === ds.v ? null : ds.v; render(); },
   startRedo() {
