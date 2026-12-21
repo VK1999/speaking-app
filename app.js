@@ -133,6 +133,22 @@ function thinkingFor(model, level) {
   if (/^gemini-3/.test(model)) return { thinkingLevel: level };
   return null;
 }
+async function findModels() {
+  try {
+    const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': S.apiKey } });
+    if (!res.ok) return false;
+    const list = ((await res.json()).models || [])
+      .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
+      .map((m) => String(m.name || '').replace(/^models\//, ''))
+      .filter((n) => /^gemini-[\d.]+-flash(-lite)?(-latest)?$/.test(n) || /^gemini-flash(-lite)?-latest$/.test(n))
+      .filter((n) => !(S.dead || {})[n]);
+    const ver = (n) => parseFloat((n.match(/gemini-([\d.]+)/) || [0, 99])[1]);
+    list.sort((a, b) => ver(b) - ver(a));
+    const lite = list.filter((n) => /lite/.test(n)), full = list.filter((n) => !/lite/.test(n));
+    S.found = { at: today(), main: full.concat(lite), lite: lite.concat(full) }; save();
+    return list.length > 0;
+  } catch (e) { return false; }
+}
 async function gemini(prompt, opts = {}) {
   try { return await geminiOnce(prompt, opts); }
   catch (e) {
@@ -144,8 +160,11 @@ async function gemini(prompt, opts = {}) {
 }
 async function geminiOnce(prompt, { temperature = 0.9, tier = 'main', thinking = 'low' } = {}) {
   if (!S.apiKey) throw new Error('Add your Gemini API key in Settings first.');
-  const base = MODELS[tier] || MODELS.main;
+  const found = (S.found && S.found[tier]) || [];
+  const base = (MODELS[tier] || MODELS.main).concat(found.filter((m) => !(MODELS[tier] || []).includes(m)));
   let models = S.model && tier === 'main' ? [S.model, ...base.filter((m) => m !== S.model)] : base.slice();
+  S.dead = S.dead || {};
+  models = models.filter((m) => !S.dead[m]);
   if (workingModel[tier]) models = [workingModel[tier], ...models.filter((m) => m !== workingModel[tier])];
   let lastErr;
   let limited = null;
@@ -167,7 +186,10 @@ async function geminiOnce(prompt, { temperature = 0.9, tier = 'main', thinking =
         const body = await res.text();
         if (/API key not valid|API_KEY_INVALID/i.test(body)) throw new Error('That API key was not accepted. Check it in Settings.');
         if (tc && /thinking/i.test(body)) { tc = null; continue; } // model doesn't take that thinking setting: retry without it
-        if (/not found|is not supported|unknown model|invalid model/i.test(body)) { lastErr = new Error('Model ' + model + ' is not available.'); break; }
+        if (res.status === 404 || /not found|is not supported|unknown model|invalid model|deprecat|no longer available|retired/i.test(body)) {
+          S.dead[model] = today(); save(); // this model is gone for this key: never try it again
+          lastErr = new Error('Model ' + model + ' is not available.'); break;
+        }
         throw new Error('The AI request failed (' + res.status + ').');
       }
       if (res.status === 429) {
@@ -178,6 +200,7 @@ async function geminiOnce(prompt, { temperature = 0.9, tier = 'main', thinking =
         break; // try the next model
       }
       if (res.status === 401 || res.status === 403) throw new Error('That API key was not accepted. Check it in Settings.');
+      if (res.status >= 500) { lastErr = new Error('Google\'s AI is overloaded right now. Try again in a minute.'); cooldown[model] = Date.now() + 30e3; break; }
       if (!res.ok) throw new Error('The AI request failed (' + res.status + ').');
       const data = await res.json();
       const parts = (((data.candidates || [])[0] || {}).content || {}).parts || [];
@@ -185,6 +208,11 @@ async function geminiOnce(prompt, { temperature = 0.9, tier = 'main', thinking =
       workingModel[tier] = model;
       return parseJSON(text);
     }
+  }
+  // every model we know failed or is gone: ask Google which models this key can use, once a day, and retry
+  if (!limited && !geminiOnce.searched && (!S.found || S.found.at !== today())) {
+    geminiOnce.searched = true;
+    if (await findModels()) return geminiOnce(prompt, { temperature, tier, thinking });
   }
   if (limited) {
     const e = new Error(limited === 'day'
