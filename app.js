@@ -7,7 +7,12 @@
 // ---------- storage ----------
 const KEY = 'speakdaily.v1';
 const BETA_KEY = 'speakdaily.beta.v1';
-const MODELS = { main: ['gemini-3.5-flash', 'gemini-2.5-flash'], lite: ['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-2.5-flash'] };
+const MODELS = {
+  main: ['gemini-3.5-flash', 'gemini-2.5-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash-lite'],
+  lite: ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-3.5-flash']
+};
+// models that recently hit a free-tier limit are skipped until this time (ms)
+const cooldown = {};
 const DEFAULT_MODELS = MODELS.main;
 const LEVELS = {
   1: { name: 'Everyday', read: 'B1: clear everyday English, short sentences, 170-210 words', words: 'useful everyday words and phrases a B1-B2 speaker may not use yet', keys: 5 },
@@ -128,13 +133,24 @@ function thinkingFor(model, level) {
   if (/^gemini-3/.test(model)) return { thinkingLevel: level };
   return null;
 }
-async function gemini(prompt, { temperature = 0.9, tier = 'main', thinking = 'low' } = {}) {
+async function gemini(prompt, opts = {}) {
+  try { return await geminiOnce(prompt, opts); }
+  catch (e) {
+    if (!e.limit || opts.bg) throw e;
+    // every model was at its per-minute limit: wait a little and try once more
+    if (e.limit === 'minute') { await new Promise((r) => setTimeout(r, 20000)); return geminiOnce(prompt, opts); }
+    throw e;
+  }
+}
+async function geminiOnce(prompt, { temperature = 0.9, tier = 'main', thinking = 'low' } = {}) {
   if (!S.apiKey) throw new Error('Add your Gemini API key in Settings first.');
   const base = MODELS[tier] || MODELS.main;
   let models = S.model && tier === 'main' ? [S.model, ...base.filter((m) => m !== S.model)] : base.slice();
   if (workingModel[tier]) models = [workingModel[tier], ...models.filter((m) => m !== workingModel[tier])];
   let lastErr;
+  let limited = null;
   for (const model of models) {
+    if ((cooldown[model] || 0) > Date.now()) { limited = limited || 'minute'; continue; }
     let tc = thinkingFor(model, thinking);
     for (let attempt = 0; attempt < 2; attempt++) {
       const generationConfig = { responseMimeType: 'application/json', temperature };
@@ -154,7 +170,13 @@ async function gemini(prompt, { temperature = 0.9, tier = 'main', thinking = 'lo
         if (/not found|is not supported|unknown model|invalid model/i.test(body)) { lastErr = new Error('Model ' + model + ' is not available.'); break; }
         throw new Error('The AI request failed (' + res.status + ').');
       }
-      if (res.status === 429) throw new Error('Free-tier limit reached for now. Try again in a minute, or tomorrow if the daily limit is used up.');
+      if (res.status === 429) {
+        const body = await res.text();
+        const daily = /per ?day|PerDay|daily/i.test(body);
+        cooldown[model] = Date.now() + (daily ? 6 * 3600e3 : 60e3);
+        if (!daily || limited !== 'minute') limited = daily ? (limited || 'day') : 'minute';
+        break; // try the next model
+      }
       if (res.status === 401 || res.status === 403) throw new Error('That API key was not accepted. Check it in Settings.');
       if (!res.ok) throw new Error('The AI request failed (' + res.status + ').');
       const data = await res.json();
@@ -163,6 +185,12 @@ async function gemini(prompt, { temperature = 0.9, tier = 'main', thinking = 'lo
       workingModel[tier] = model;
       return parseJSON(text);
     }
+  }
+  if (limited) {
+    const e = new Error(limited === 'day'
+      ? "Today's free AI limit is used up on every model. It resets overnight (around 1:30 pm India time). Your recording is saved, so you can come back for feedback later."
+      : 'The free AI limit is busy right now. Your recording is saved. Tap Try again in a minute.');
+    e.limit = limited; throw e;
   }
   throw lastErr || new Error('No Gemini model was available for this key.');
 }
@@ -200,6 +228,16 @@ ${i === 0 ? '"wordOfDay": one more word or phrase at this level that is NOT amon
 Return ONLY JSON: {"story":{"label":"${label}","topic":"1-2 words","title":"hooky headline, max 10 words","teaser":"two short sentences that make someone want to read it","minutes":3,"paragraphs":["",""],"keywords":[""],"words":[{"word":"","say":"pronunciation respelling like kun-SEED","pos":"part of speech","meaning":"plain meaning, max 14 words","example":"one natural example sentence","instead":"the plain everyday word or phrase this can replace"}],"audience":{"format":"${format}","name":"","desc":"","where":"","who":"","mood":"","opener":"","mission":"","highlight":""},"mission":{"text":"","tips":["",""],"easier":""}}${i === 0 ? ',"wordOfDay":{"word":"","say":"","pos":"","meaning":"","example":"","instead":""}' : ''}}`;
 }
 const building = {};
+let bgPausedUntil = 0;
+// runs the background story jobs one after another, so they never crowd out what you're doing
+function bgQueue(tasks) {
+  return tasks.reduce((p, t) => p.then(async (acc) => {
+    if (bgPausedUntil > Date.now()) { acc.push({ status: 'rejected', reason: new Error('paused') }); return acc; }
+    try { acc.push({ status: 'fulfilled', value: await t() }); }
+    catch (e) { if (e.limit) bgPausedUntil = Date.now() + 30 * 60e3; acc.push({ status: 'rejected', reason: e }); }
+    return acc;
+  }), Promise.resolve([]));
+}
 let extraBusy = false;
 async function makeExtra() {
   const d = day(); d.extra = d.extra || [];
@@ -215,7 +253,7 @@ async function makeExtra() {
   if (bad && rs.every((r) => r.status === 'rejected')) throw bad.reason;
 }
 // Writes the 4 stories (and word of the day) into holder.content. tag is a day key, or 'spare'.
-function fillSet(holder, tag, prevFormat) {
+function fillSet(holder, tag, prevFormat, bg = false) {
   let formats = shuffle(FORMATS);
   if (prevFormat && formats[0] === prevFormat) formats = [formats[1], formats[0], formats[2]];
   formats.push(FORMATS[Math.floor(Math.random() * 3)]);
@@ -227,9 +265,9 @@ function fillSet(holder, tag, prevFormat) {
   if (!holder.content.stories) holder.content.stories = [null, null, null, null];
   while (holder.content.stories.length < 4) holder.content.stories.push(null);
   const c = holder.content;
-  const jobs = [0, 1, 2, 3].map((i) => {
+  const job = (i) => {
     if (c.stories[i]) return Promise.resolve();
-    return gemini(storyPrompt(i, formats[i], i > 0 ? ints[(i - 1) % ints.length] : ''), { thinking: 'low' }).then((out) => {
+    return gemini(storyPrompt(i, formats[i], i > 0 ? ints[(i - 1) % ints.length] : ''), { thinking: 'low', bg, tier: bg ? 'lite' : 'main' }).then((out) => {
       const st = out.story || out;
       st.audience = Object.assign({ format: formats[i] }, st.audience || {});
       if (!FORMATS.includes(st.audience.format)) st.audience.format = formats[i];
@@ -239,8 +277,9 @@ function fillSet(holder, tag, prevFormat) {
       save();
       if (tag === today() && ui.screen === 'home') render();
     });
-  });
-  return Promise.allSettled(jobs).then((rs) => {
+  };
+  const run = bg ? bgQueue([0, 1, 2, 3].map((i) => () => job(i))) : Promise.allSettled([0, 1, 2, 3].map(job));
+  return run.then((rs) => {
     const failed = rs.find((r) => r.status === 'rejected');
     if (!c.stories.some(Boolean)) throw failed ? failed.reason : new Error('No stories came back. Try again.');
     return c;
@@ -266,14 +305,15 @@ function makeDay(k = today()) {
 let spareBusy = false;
 function refillSpare() {
   S.spare = S.spare || [];
-  if (spareBusy || S.spare.length >= 1 || !S.apiKey) return;
+  if (spareBusy || S.spare.length >= 1 || !S.apiKey || bgPausedUntil > Date.now()) return;
   spareBusy = true;
   const holder = {};
   const tdy = (S.days[today()] || {}).content;
   const prevFormat = tdy && tdy.stories && tdy.stories[0] && tdy.stories[0].audience.format;
-  fillSet(holder, 'spare', prevFormat).then((c) => {
+  // wait until the screen is idle, so it never competes with today's stories or feedback
+  setTimeout(() => fillSet(holder, 'spare', prevFormat, true).then((c) => {
     if (c.stories.filter(Boolean).length === 4 && c.wordOfDay) { S.spare.push(c); save(); }
-  }).catch(() => {}).finally(() => { spareBusy = false; });
+  }).catch(() => {}).finally(() => { spareBusy = false; }), 15000);
 }
 
 // ---------- speech recognition ----------
